@@ -1,0 +1,165 @@
+"""Wires the five steps together: ingest, BM25, RRF, rerank, generate + verify."""
+
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from .chunking import chunk_corpus
+from .config import Settings
+from .fusion import reciprocal_rank_fusion
+from .models import Chunk, RawAnswer, ScoredChunk, VerifiedAnswer
+from .sparse import BM25Retriever
+from .store import ChunkStore
+from .verification import verify_answer
+
+log = logging.getLogger(__name__)
+
+
+class DenseIndex(Protocol):
+    def ensure_index(self) -> None: ...
+    def upsert(self, chunks: list[Chunk]) -> None: ...
+    def delete(self, ids: list[str]) -> None: ...
+    def search(self, query: str, k: int) -> list[ScoredChunk]: ...
+
+
+class Reranker(Protocol):
+    def rerank(
+        self, query: str, candidates: list[ScoredChunk], top_k: int, min_score: float = 0.0
+    ) -> list[ScoredChunk]: ...
+
+
+class Generator(Protocol):
+    def generate(self, question: str, chunks: list[ScoredChunk]) -> RawAnswer: ...
+
+
+@dataclass
+class IngestStats:
+    documents: int
+    chunks: int
+    upserted: int
+    deleted: int
+    seconds: float
+
+
+@dataclass
+class RetrievalTrace:
+    dense: list[ScoredChunk] = field(default_factory=list)
+    sparse: list[ScoredChunk] = field(default_factory=list)
+    fused: list[ScoredChunk] = field(default_factory=list)
+    reranked: list[ScoredChunk] = field(default_factory=list)
+    timings_ms: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class QueryResult:
+    result: VerifiedAnswer
+    sources: list[ScoredChunk]
+    trace: RetrievalTrace
+
+
+class HybridRAG:
+    def __init__(
+        self,
+        settings: Settings,
+        store: ChunkStore,
+        dense: DenseIndex,
+        reranker: Reranker,
+        generator: Generator,
+    ):
+        self.settings = settings
+        self.store = store
+        self.dense = dense
+        self.reranker = reranker
+        self.generator = generator
+        self.bm25 = BM25Retriever(store.all())
+        self._ingest_lock = threading.Lock()
+
+    # ---- Steps 01 + 02 -------------------------------------------------
+    def ingest(self, force: bool = False) -> IngestStats:
+        """Re-chunk the docs folder. Only new or changed chunks are embedded unless force=True."""
+        with self._ingest_lock:
+            started = time.perf_counter()
+            chunks = chunk_corpus(
+                self.settings.docs_dir, self.settings.chunk_size, self.settings.chunk_overlap
+            )
+            old_ids = self.store.ids()
+            new_ids = {c.id for c in chunks}
+            to_upsert = chunks if force else [c for c in chunks if c.id not in old_ids]
+            stale = sorted(old_ids - new_ids)
+
+            self.dense.ensure_index()
+            self.dense.upsert(to_upsert)  # unchanged chunks keep their vectors
+            if stale:
+                self.dense.delete(stale)
+            self.store.replace_all(chunks)
+            self.bm25.build(self.store.all())
+
+            stats = IngestStats(
+                documents=len({c.source for c in chunks}),
+                chunks=len(chunks),
+                upserted=len(to_upsert),
+                deleted=len(stale),
+                seconds=round(time.perf_counter() - started, 2),
+            )
+            log.info("ingest done: %s", stats)
+            return stats
+
+    # ---- Steps 03 + 04 -------------------------------------------------
+    def retrieve(self, question: str, top_k: int | None = None) -> RetrievalTrace:
+        s = self.settings
+        trace = RetrievalTrace()
+
+        t = time.perf_counter()
+        trace.dense = self.dense.search(question, s.dense_k)
+        trace.timings_ms["dense"] = _ms(t)
+
+        t = time.perf_counter()
+        trace.sparse = self.bm25.search(question, s.sparse_k)
+        trace.timings_ms["sparse"] = _ms(t)
+
+        trace.fused = reciprocal_rank_fusion(
+            [trace.dense, trace.sparse], k=s.rrf_k, limit=s.rerank_candidates
+        )
+
+        t = time.perf_counter()
+        trace.reranked = self.reranker.rerank(
+            question, trace.fused, top_k=top_k or s.top_k, min_score=s.min_rerank_score
+        )
+        trace.timings_ms["rerank"] = _ms(t)
+        return trace
+
+    # ---- Step 05 -------------------------------------------------------
+    def answer(self, question: str, top_k: int | None = None) -> QueryResult:
+        trace = self.retrieve(question, top_k)
+        t = time.perf_counter()
+        raw = self.generator.generate(question, trace.reranked)
+        trace.timings_ms["generate"] = _ms(t)
+        verified = verify_answer(
+            raw,
+            trace.reranked,
+            min_overlap=self.settings.min_support_overlap,
+            drop_unsupported=self.settings.drop_unsupported_claims,
+        )
+        return QueryResult(result=verified, sources=trace.reranked, trace=trace)
+
+
+def _ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)
+
+
+def build_pipeline(settings: Settings) -> HybridRAG:
+    """Production wiring with the real Pinecone, Cohere and Claude clients."""
+    from .dense import PineconeRetriever
+    from .generation import ClaudeGenerator
+    from .rerank import CohereReranker
+
+    store = ChunkStore(settings.chunk_store_path)
+    return HybridRAG(
+        settings=settings,
+        store=store,
+        dense=PineconeRetriever(settings, store),
+        reranker=CohereReranker(settings.cohere_api_key, settings.rerank_model),
+        generator=ClaudeGenerator(settings),
+    )

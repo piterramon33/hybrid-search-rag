@@ -1,0 +1,139 @@
+# Hybrid Search RAG over Internal Docs
+
+Question answering over internal documentation with **hybrid retrieval** and **verified citations**.
+
+Dense vectors (Pinecone) find answers phrased differently from the question. BM25 finds exact terms such as error codes, service names and CLI flags, which embeddings often miss. The two result lists are merged with **reciprocal rank fusion**, reranked with **Cohere**, and **Claude** writes an answer whose citations are checked in code against the source chunks before the answer is returned.
+
+```
+              ┌────────────── 01 ──────────────┐
+ data/docs ─▶ chunk (LangChain) ─▶ embed (Cohere) ─▶ Pinecone
+                    │
+                    └──▶ data/chunks.jsonl ─▶ BM25 index (rank_bm25)      02
+
+ question ─▶ Pinecone top 25 ┐
+          ─▶ BM25 top 25     ┴▶ reciprocal rank fusion (k=60) ─▶ 30 candidates   03
+                               ─▶ Cohere rerank ─▶ top 6                         04
+                               ─▶ Claude + citations API ─▶ claim verifier ─▶ answer [1][2]   05
+```
+
+## The five steps
+
+| Step | What happens | Code |
+|---|---|---|
+| 01 | Markdown and text files are split with LangChain's `RecursiveCharacterTextSplitter`. Each chunk keeps its title and section heading and gets a deterministic ID (a hash of source, offset and text). Chunks are embedded with Cohere `embed-v4.0` and upserted to a Pinecone serverless index through `langchain-pinecone`. Re-ingesting embeds only new or changed chunks and deletes stale vectors. | `chunking.py`, `dense.py`, `pipeline.py` |
+| 02 | The same chunk set is written to `data/chunks.jsonl`, and a `BM25Okapi` index is built from it at startup and after every ingest. Titles and headings are indexed too. | `store.py`, `sparse.py` |
+| 03 | Both retrievers run, and the lists are merged with reciprocal rank fusion: `score = Σ 1 / (k + rank)`. Only ranks are used, so cosine and BM25 scores never need to be normalized. A chunk found by both retrievers rises to the top. | `fusion.py` |
+| 04 | The fused candidates are reranked with Cohere `rerank-v4.0-pro` and the top k are kept. An optional minimum relevance score drops weak matches. | `rerank.py` |
+| 05 | Claude (`claude-opus-5-5`) gets each chunk as a `document` block with the **citations API** enabled, so every cited span is an exact quote from a source. The verifier then checks each claim (see below). | `generation.py`, `verification.py` |
+
+### How claims are verified
+
+Each text block of Claude's answer is a claim. For each claim the verifier checks that:
+
+1. every citation points at a document that was actually sent (one of the reranked top k);
+2. the cited text appears in that chunk (whitespace-normalized), and whether the character offsets match exactly;
+3. the claim's content words overlap the cited text (`MIN_SUPPORT_OVERLAP`, default 0.3), which catches a claim that cites a real span but says something else.
+
+Each claim is marked `supported`, `weak` (valid citation, low word overlap, usually a paraphrase) or `unsupported` (substantive text with no valid citation). Short framing text such as "Here is what I found:" is not a claim. The response is `verified: true` only when no claim is unsupported. Set `DROP_UNSUPPORTED_CLAIMS=true` to remove unsupported sentences from the answer.
+
+If the documents don't contain the answer, Claude replies "I couldn't find this in the internal docs." and the API returns `answerable: false`.
+
+## Quick start
+
+Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), and Pinecone, Cohere and Anthropic accounts.
+
+```bash
+git clone https://github.com/<you>/hybrid-search-rag && cd hybrid-search-rag
+uv sync
+cp .env.example .env          # add PINECONE_API_KEY and COHERE_API_KEY
+ant auth login                # or set ANTHROPIC_API_KEY in .env
+```
+
+Put your docs (`.md`, `.txt`, `.rst`) in `data/docs/`. Five fictional sample documents are included so you can try it right away.
+
+```bash
+uv run hybrid-rag ingest                          # chunk, embed, upsert, build BM25
+uv run hybrid-rag ask "What does ERR-4031 mean?"  # answer, sources and verification summary
+uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:8000/docs
+```
+
+## API
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/health` | | status and number of indexed chunks |
+| POST | `/ingest` | `{"force": false}` | documents, chunks, upserted, deleted, seconds |
+| POST | `/search` | `{"question": "...", "top_k": 6}` | reranked chunks and the full retrieval trace, without generation |
+| POST | `/query` | `{"question": "...", "top_k": 6, "debug": false}` | answer with `[n]` markers, `verified`, per-claim checks, sources, and the trace when `debug` is true |
+
+```bash
+curl -s localhost:8000/query -H 'content-type: application/json' \
+  -d '{"question": "Who approves Friday deploys?", "debug": true}'
+```
+
+```json
+{
+  "answer": "Friday deploys need written approval from the on-call engineering manager in #deploy-approvals.[1]",
+  "answerable": true,
+  "verified": true,
+  "unsupported_claims": 0,
+  "claims": [
+    {"claim": "Friday deploys need written approval ...", "status": "supported", "overlap": 0.91,
+     "citations": [{"source_number": 1, "chunk_id": "9c1e...", "valid": true, "reason": "exact span match",
+                    "cited_text": "Friday deploys need written approval from the on-call engineering manager in the #deploy-approvals channel."}]}
+  ],
+  "sources": [{"number": 1, "source": "deploy-process.md", "section": "Deploy windows", "score": 0.97, "text": "..."}],
+  "model": "claude-opus-5-5"
+}
+```
+
+`/ingest` reads only the configured `DOCS_DIR`; the API never accepts a filesystem path. When `RAG_API_KEY` is set, `/ingest`, `/search` and `/query` require an `X-API-Key` header.
+
+## Configuration
+
+All settings come from environment variables or `.env`. See [`.env.example`](.env.example).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `EMBED_MODEL` / `EMBED_DIMENSION` | `embed-v4.0` / `1536` | The Pinecone index is created with this dimension; changing models needs a new index. |
+| `PINECONE_INDEX`, `PINECONE_NAMESPACE` | `internal-docs`, `default` | Serverless index, created on first ingest (`PINECONE_CLOUD`, `PINECONE_REGION`). |
+| `DENSE_K`, `SPARSE_K` | `25`, `25` | Results taken from each retriever. |
+| `RRF_K`, `RERANK_CANDIDATES` | `60`, `30` | RRF constant, and how many fused results go to the reranker. |
+| `RERANK_MODEL`, `TOP_K`, `MIN_RERANK_SCORE` | `rerank-v4.0-pro`, `6`, `0.0` | Chunks kept after reranking and sent to Claude. |
+| `CLAUDE_MODEL`, `CLAUDE_EFFORT` | `claude-opus-5-5`, `medium` | Effort: `low` to `max`. |
+| `CLAUDE_FALLBACKS` | `default` | Server-side fallback if the model declines a request; empty disables it. |
+| `MIN_SUPPORT_OVERLAP`, `DROP_UNSUPPORTED_CLAIMS` | `0.3`, `false` | Verifier settings. |
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The tests run offline. Pinecone, Cohere and Claude are replaced with fakes; the chunker, BM25, RRF, verifier, Claude request and response parsing, and the FastAPI routes run for real against the sample docs.
+
+## Project layout
+
+```
+src/hybrid_search_rag/
+  config.py        settings (pydantic-settings)
+  chunking.py      01 load + split docs, stable chunk IDs
+  dense.py         01 Cohere embeddings + Pinecone (LangChain)
+  store.py         02 JSONL chunk store shared by both retrievers
+  sparse.py        02 BM25 index
+  fusion.py        03 reciprocal rank fusion
+  rerank.py        04 Cohere rerank
+  generation.py    05 Claude with the citations API
+  verification.py  05 claim-to-source verification
+  pipeline.py      orchestration
+  api.py           FastAPI service
+  cli.py           ingest / ask / serve
+data/docs/         sample corpus (fictional company)
+tests/             offline test suite
+```
+
+## Notes and limits
+
+- BM25 lives in memory and is rebuilt from `chunks.jsonl`. That is fine up to a few hundred thousand chunks; beyond that, move keyword search to a dedicated engine or Pinecone sparse vectors.
+- The word-overlap check is a cheap lexical signal, not an entailment check. Treat `weak` claims as "review this", not as wrong.
+- Uvicorn with several workers gives each worker its own BM25 copy. Run ingest from one place, then restart or call `/ingest` on each worker.

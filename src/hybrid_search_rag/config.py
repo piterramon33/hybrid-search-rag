@@ -1,0 +1,58 @@
+"""Runtime configuration, read from environment variables or a local .env file."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ConfigError(RuntimeError):
+    """A required setting (usually an API key) is missing."""
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- API keys (Anthropic also resolves `ant auth login` profiles on its own) ---
+    cohere_api_key: str | None = None
+    pinecone_api_key: str | None = None
+
+    # --- Corpus and local chunk store (source of truth for BM25 and chunk lookups) ---
+    docs_dir: Path = Path("data/docs")
+    chunk_store_path: Path = Path("data/chunks.jsonl")
+    chunk_size: int = 900
+    chunk_overlap: int = 150
+
+    # --- Step 1: embeddings + Pinecone ---
+    embed_model: str = "embed-v4.0"
+    embed_dimension: int = 1536  # must match the embedding model's output size
+    pinecone_index: str = "internal-docs"
+    pinecone_namespace: str = "default"
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"
+
+    # --- Steps 2-4: retrieval, fusion, rerank ---
+    dense_k: int = 25
+    sparse_k: int = 25
+    rrf_k: int = 60
+    rerank_candidates: int = 30
+    rerank_model: str = "rerank-v4.0-pro"
+    top_k: int = 6
+    min_rerank_score: float = 0.0
+
+    # --- Step 5: generation + verification ---
+    claude_model: str = "claude-opus-5-5"
+    claude_effort: str = "medium"  # low | medium | high | xhigh | max
+    claude_max_tokens: int = 16000
+    # Server-side refusal fallback. "default" lets the API pick; empty string disables it.
+    claude_fallbacks: str = "default"
+    min_support_overlap: float = 0.3  # share of a claim's content words found in its cited text
+    drop_unsupported_claims: bool = False
+
+    # --- Service ---
+    rag_api_key: str | None = None  # when set, /ingest, /search and /query need X-API-Key
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
