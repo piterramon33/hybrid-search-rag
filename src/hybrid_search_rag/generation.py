@@ -1,0 +1,99 @@
+"""Step 05 (part 1): answer with Claude, using the native citations API.
+
+Each reranked chunk is sent as a plain-text `document` block with citations enabled. Claude's
+reply comes back as text blocks; cited blocks carry `char_location` citations whose
+`cited_text` is an exact span of the source document. verification.py then checks every claim.
+"""
+
+import anthropic
+
+from .config import Settings
+from .models import AnswerBlock, Citation, RawAnswer, ScoredChunk
+
+NOT_FOUND = "I couldn't find this in the internal docs."
+
+SYSTEM_PROMPT = f"""You answer questions for employees using only the internal documents provided.
+
+- Base every factual statement on the documents and cite it. Do not use outside knowledge.
+- Keep framing text without citations to a minimum; facts always need a citation.
+- If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
+- If the documents only partly answer the question, answer that part and say what is missing.
+- Be concise and direct. Use short paragraphs or bullet lists."""
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+def build_documents(chunks: list[ScoredChunk]) -> list[dict]:
+    docs = []
+    for item in chunks:
+        c = item.chunk
+        label = f"{c.title} > {c.section}" if c.section and c.section != c.title else c.title
+        docs.append(
+            {
+                "type": "document",
+                "source": {"type": "text", "media_type": "text/plain", "data": c.text},
+                "title": f"{label} ({c.source})",
+                "citations": {"enabled": True},
+            }
+        )
+    return docs
+
+
+def to_raw_answer(response) -> RawAnswer:
+    """Keep only text blocks (skips thinking and fallback blocks) in a provider-neutral shape."""
+    blocks: list[AnswerBlock] = []
+    for block in response.content:
+        if block.type != "text":
+            continue
+        citations = [
+            Citation(
+                document_index=c.document_index,
+                cited_text=c.cited_text,
+                start_char_index=c.start_char_index,
+                end_char_index=c.end_char_index,
+            )
+            for c in (block.citations or [])
+            if c.type == "char_location"
+        ]
+        blocks.append(AnswerBlock(text=block.text, citations=citations))
+    return RawAnswer(blocks=blocks, model=response.model, stop_reason=response.stop_reason)
+
+
+class GenerationRefused(RuntimeError):
+    pass
+
+
+class ClaudeGenerator:
+    def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None):
+        self.settings = settings
+        self.client = client or anthropic.Anthropic()
+
+    def generate(self, question: str, chunks: list[ScoredChunk]) -> RawAnswer:
+        if not chunks:
+            return RawAnswer(
+                blocks=[AnswerBlock(text=NOT_FOUND)],
+                model=self.settings.claude_model,
+                stop_reason="no_context",
+            )
+
+        kwargs: dict = {}
+        if self.settings.claude_fallbacks:
+            kwargs["betas"] = [FALLBACK_BETA]
+            kwargs["fallbacks"] = self.settings.claude_fallbacks
+        response = self.client.beta.messages.create(
+            model=self.settings.claude_model,
+            max_tokens=self.settings.claude_max_tokens,
+            output_config={"effort": self.settings.claude_effort},
+            system=SYSTEM_PROMPT,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [*build_documents(chunks), {"type": "text", "text": question}],
+                }
+            ],
+            **kwargs,
+        )
+        if response.stop_reason == "refusal":
+            category = getattr(response.stop_details, "category", None) if response.stop_details else None
+            raise GenerationRefused(f"Claude declined to answer (category: {category})")
+        return to_raw_answer(response)

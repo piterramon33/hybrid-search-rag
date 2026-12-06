@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local config and generated data
+.env
+.env.*
+!.env.example
+data/chunks.jsonl
+data/*.tmp
+.pytest_cache/
+.ruff_cache/
