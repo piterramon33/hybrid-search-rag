@@ -28,15 +28,19 @@ Dense vectors (Pinecone) find answers phrased differently from the question. BM2
 
 ### How claims are verified
 
-Each text block of Claude's answer is a claim. For each claim the verifier checks that:
+The citations API splits Claude's answer into text blocks at citation boundaries. Each cited block is one claim. Uncited blocks are split into lines and sentences, because framing text, list markers and stray statements can arrive together in one block. Every uncited sentence that makes a statement (five or more words, not a heading or a lead-in ending in ":") becomes an `unsupported` claim.
+
+For each cited claim the verifier checks that:
 
 1. every citation points at a document that was actually sent (one of the reranked top k);
 2. the cited text appears in that chunk (whitespace-normalized), and whether the character offsets match exactly;
-3. the claim's content words overlap the cited text (`MIN_SUPPORT_OVERLAP`, default 0.3), which catches a claim that cites a real span but says something else.
+3. the claim's content words overlap the cited text (`MIN_SUPPORT_OVERLAP`, default 0.3).
 
-Each claim is marked `supported`, `weak` (valid citation, low word overlap, usually a paraphrase) or `unsupported` (substantive text with no valid citation). Short framing text such as "Here is what I found:" is not a claim. The response is `verified: true` only when no claim is unsupported. Set `DROP_UNSUPPORTED_CLAIMS=true` to remove unsupported sentences from the answer.
+A claim with a valid citation is `supported`, or `weak` when the word overlap is low. `weak` usually means a paraphrase, but it can also mean the claim says more than its source, so it is a signal for human review; it does not fail verification. Checks 1 and 2 guard against bugs and tampering, since the API already guarantees that cited text comes from the documents.
 
-If the documents don't contain the answer, Claude replies "I couldn't find this in the internal docs." and the API returns `answerable: false`.
+In practice `verified: true` means **no statement in the answer is missing a valid citation**. Set `DROP_UNSUPPORTED_CLAIMS=true` to remove unsupported sentences from the answer instead of only flagging them.
+
+If the documents don't contain the answer, Claude replies "I couldn't find this in the internal docs." and the API returns `answerable: false`. If they cover only part of it, Claude ends with a line starting "Not covered in the docs:", which the verifier does not count as a claim.
 
 ## Quick start
 
@@ -49,7 +53,11 @@ cp .env.example .env          # add PINECONE_API_KEY and COHERE_API_KEY
 ant auth login                # or set ANTHROPIC_API_KEY in .env
 ```
 
+On Windows, clone to a short path such as `C:\src\hybrid-search-rag`. Some dependencies ship DLLs deep inside the virtualenv, and a long project path can exceed the 260-character limit.
+
 Put your docs (`.md`, `.txt`, `.rst`) in `data/docs/`. Five fictional sample documents are included so you can try it right away.
+
+Ingest only embeds chunks that are new since the last run, so after changing `PINECONE_INDEX`, `PINECONE_NAMESPACE` or `EMBED_MODEL`, run `uv run hybrid-rag ingest --force`. Otherwise the new index stays empty and answers come from BM25 alone.
 
 ```bash
 uv run hybrid-rag ingest                          # chunk, embed, upsert, build BM25
@@ -70,6 +78,8 @@ uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:
 curl -s localhost:8000/query -H 'content-type: application/json' \
   -d '{"question": "Who approves Friday deploys?", "debug": true}'
 ```
+
+Illustrative response (shortened; IDs and scores are made up):
 
 ```json
 {

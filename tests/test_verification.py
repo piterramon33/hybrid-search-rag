@@ -1,9 +1,15 @@
 from anthropic.types.beta import BetaMessage
 
 from hybrid_search_rag.config import Settings
-from hybrid_search_rag.generation import FALLBACK_BETA, NOT_FOUND, ClaudeGenerator, to_raw_answer
+from hybrid_search_rag.generation import (
+    FALLBACK_BETA,
+    GAP_PREFIX,
+    NOT_FOUND,
+    ClaudeGenerator,
+    to_raw_answer,
+)
 from hybrid_search_rag.models import AnswerBlock, Chunk, Citation, RawAnswer, ScoredChunk
-from hybrid_search_rag.verification import verify_answer
+from hybrid_search_rag.verification import split_segments, verify_answer
 
 SOURCE = (
     "Production deploys are allowed Monday to Thursday between 09:00 and 16:00 UTC. "
@@ -50,15 +56,53 @@ def test_uncited_substantive_claim_is_unsupported():
 
 
 def test_framing_text_is_not_a_claim():
+    # The citations API only splits at citation boundaries, so framing text and list
+    # markers between citations arrive merged into one uncited block.
     result = verify_answer(
         raw(
-            AnswerBlock("Here is what I found:"),
-            AnswerBlock("\n\n- "),
+            AnswerBlock("Here is what the deploy docs say about this:\n\n- "),
             AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock("\n- **Friday**: "),
+            AnswerBlock("Friday deploys need written approval from the on-call manager.", [cite()]),
+            AnswerBlock("\n"),
         ),
         CHUNKS,
     )
-    assert len(result.claims) == 1 and result.verified
+    assert len(result.claims) == 2 and result.verified
+    assert result.answer.startswith("Here is what the deploy docs say about this:\n\n- Deploys run")
+    assert "Thursday.[1]\n- **Friday**: Friday" in result.answer
+
+
+def test_uncited_sentence_inside_merged_block_is_caught():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock(" Also, staging is wiped every Sunday night at midnight.\n\n- "),
+        ),
+        CHUNKS,
+        drop_unsupported=True,
+    )
+    assert [c.status for c in result.claims] == ["supported", "unsupported"]
+    assert result.claims[1].claim == "Also, staging is wiped every Sunday night at midnight."
+    assert "staging" not in result.answer and not result.verified
+
+
+def test_gap_note_is_not_a_claim():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock(f"\n\n{GAP_PREFIX} whether deploys are allowed on public holidays."),
+        ),
+        CHUNKS,
+        drop_unsupported=True,
+    )
+    assert result.verified and len(result.claims) == 1
+    assert result.answer.endswith("public holidays.")
+
+
+def test_split_segments_roundtrip():
+    text = "Intro line:\n\n- First fact here. Second fact here!\n- Third"
+    assert "".join(split_segments(text)) == text
 
 
 def test_citation_to_unknown_document_is_invalid():
