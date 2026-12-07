@@ -1,5 +1,7 @@
 # Hybrid Search RAG over Internal Docs
 
+[![CI](https://github.com/piterramon33/hybrid-search-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/piterramon33/hybrid-search-rag/actions/workflows/ci.yml)
+
 Question answering over internal documentation with **hybrid retrieval** and **verified citations**.
 
 Dense vectors (Pinecone) find answers phrased differently from the question. BM25 finds exact terms such as error codes, service names and CLI flags, which embeddings often miss. The two result lists are merged with **reciprocal rank fusion**, reranked with **Cohere**, and **Claude** writes an answer whose citations are checked in code against the source chunks before the answer is returned.
