@@ -67,6 +67,25 @@ uv run hybrid-rag ask "What does ERR-4031 mean?"  # answer, sources and verifica
 uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:8000/docs
 ```
 
+## Docker
+
+The image is a two-stage build: uv installs the locked dependencies, and the runtime stage is `python:3.12-slim`, running as a non-root user with no build tools.
+
+```bash
+docker build -t hybrid-search-rag .
+docker run -d --name hybrid-rag -p 8000:8000 \
+  --env-file .env \
+  -v "$(pwd)/data/docs:/app/data/docs:ro" \
+  -v hybrid-rag-data:/data \
+  hybrid-search-rag
+curl -X POST localhost:8000/ingest
+```
+
+- **API keys** come from `--env-file .env`. Nothing secret is baked into the image, and `.env` is excluded from the build context. `ant auth login` profiles don't exist inside the container, so set `ANTHROPIC_API_KEY` in `.env`.
+- **Your docs:** mount them read-only over `/app/data/docs`. Without the mount the container uses the sample docs.
+- **The chunk store** (`/data/chunks.jsonl`, which BM25 is built from) lives in the `/data` volume, so it survives restarts. Vectors live in Pinecone.
+- **Health:** the container's healthcheck calls `/health`, which returns 503 until the API keys are set, so a container without keys reports `unhealthy`.
+
 ## API
 
 | Method | Path | Body | Returns |
