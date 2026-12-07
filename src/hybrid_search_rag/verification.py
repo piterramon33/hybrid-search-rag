@@ -1,17 +1,21 @@
 """Step 05 (part 2): check that every claim in the answer maps to a source.
 
-A claim is a text block of Claude's answer. For each one:
+Claude's citations API splits the answer into text blocks at citation boundaries. A cited
+block is one claim. An uncited block can hold framing text ("Here is what I found:"),
+list markers and real statements all at once, so it is split into lines and sentences and
+each substantive piece becomes its own claim. For each claim:
   1. Each citation must point at a document that was sent (the reranked top k).
   2. Its `cited_text` must appear in that chunk's text (whitespace-normalized).
-  3. The claim's content words must overlap the cited text enough (lexical support score).
+  3. The claim's content words must overlap the cited text (lexical support score).
 
 Status: "supported" (valid citation, overlap >= threshold), "weak" (valid citation, low
-overlap, probably paraphrased), "unsupported" (substantive text with no valid citation).
+overlap: usually a paraphrase, worth a human look), "unsupported" (substantive text with
+no valid citation). Gap notes that start with GAP_PREFIX are not claims.
 """
 
 import re
 
-from .generation import NOT_FOUND
+from .generation import GAP_PREFIX, NOT_FOUND
 from .models import (
     AnswerBlock,
     CitationCheck,
@@ -35,11 +39,35 @@ def _stems(text: str) -> set[str]:
     return {t[:6] for t in tokenize(text)}
 
 
+_MARKUP = re.compile(r"^(?:[-*•>]+|\d+[.)]|#+)\s*|[*_`]+")
+# Keep the separators so the pieces join back into the exact original text.
+_LINE_SPLIT = re.compile(r"(\n+)")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])(\s+)")
+
+
+def _strip_markup(text: str) -> str:
+    return _MARKUP.sub("", text.strip()).strip()
+
+
 def is_substantive(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped or stripped.endswith(":") or stripped == NOT_FOUND:
+    """True for a statement that needs a source; False for framing, markers and gap notes."""
+    stripped = _strip_markup(text)
+    if not stripped or stripped.endswith(":"):
+        return False
+    if stripped.startswith(NOT_FOUND) or stripped.lower().startswith(GAP_PREFIX.lower()):
         return False
     return len(re.findall(r"\w+", stripped)) >= MIN_CLAIM_WORDS
+
+
+def split_segments(text: str) -> list[str]:
+    """Split uncited text into lines and sentences; "".join(result) == text."""
+    pieces: list[str] = []
+    for line in _LINE_SPLIT.split(text):
+        if not line or line.startswith("\n"):
+            pieces.append(line)
+        else:
+            pieces.extend(_SENTENCE_SPLIT.split(line))
+    return [p for p in pieces if p]
 
 
 def support_overlap(claim: str, cited_texts: list[str]) -> float:
@@ -92,15 +120,26 @@ def verify_answer(
     claims: list[ClaimCheck] = []
     parts: list[str] = []
     for block in raw.blocks:
-        if not block.citations and not is_substantive(block.text):
-            parts.append(block.text)  # framing text, whitespace, bullets: kept, not a claim
+        if not block.citations:
+            # Uncited text: framing and gap notes are kept as is; each substantive
+            # sentence is an unsupported claim (and is removed when drop_unsupported).
+            for segment in split_segments(block.text):
+                if is_substantive(segment):
+                    claims.append(
+                        ClaimCheck(claim=segment.strip(), status="unsupported", overlap=0.0, citations=[])
+                    )
+                    if drop_unsupported:
+                        continue
+                parts.append(segment)
             continue
+
         check = check_block(block, chunks, min_overlap)
         claims.append(check)
         if check.status == "unsupported" and drop_unsupported:
             continue
-        markers = sorted({c.source_number for c in check.citations if c.valid})
-        parts.append(block.text + "".join(f"[{n}]" for n in markers))
+        markers = "".join(f"[{n}]" for n in sorted({c.source_number for c in check.citations if c.valid}))
+        body = block.text.rstrip()
+        parts.append(body + markers + block.text[len(body) :])
 
     if not answerable:
         claims = []

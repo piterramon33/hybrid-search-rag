@@ -11,13 +11,16 @@ from .config import Settings
 from .models import AnswerBlock, Citation, RawAnswer, ScoredChunk
 
 NOT_FOUND = "I couldn't find this in the internal docs."
+# Lead-in for "what the docs don't say" notes; the verifier treats these lines as non-claims.
+GAP_PREFIX = "Not covered in the docs:"
 
 SYSTEM_PROMPT = f"""You answer questions for employees using only the internal documents provided.
 
 - Base every factual statement on the documents and cite it. Do not use outside knowledge.
 - Keep framing text without citations to a minimum; facts always need a citation.
 - If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
-- If the documents only partly answer the question, answer that part and say what is missing.
+- If the documents only partly answer the question, answer that part, then end with one
+  line that starts with "{GAP_PREFIX}" and names what is missing. Put no facts on that line.
 - Be concise and direct. Use short paragraphs or bullet lists."""
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
