@@ -46,3 +46,30 @@ jobs:
       # so no API keys or secrets are needed.
       - name: Run tests
         run: uv run pytest -q
+
+  docker:
+    name: Docker image builds and starts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        run: docker build -t hybrid-search-rag:ci .
+
+      # Without API keys the service is up but unconfigured: /health must answer 503.
+      - name: Smoke test
+        run: |
+          docker run -d --name rag -p 8000:8000 hybrid-search-rag:ci
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/openapi.json || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/openapi.json)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/health)" = "503"
+          test "$(docker exec rag id -un)" = "app"
+
+      - name: Container logs
+        if: always()
+        run: docker logs rag || true
