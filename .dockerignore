@@ -1,0 +1,16 @@
+# Keep the build context small and secrets out of the image.
+.git
+.github
+.venv
+**/__pycache__
+**/*.py[oc]
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+!.env.example
+data/chunks.jsonl
+data/*.tmp
+tests
+Dockerfile
+.dockerignore
