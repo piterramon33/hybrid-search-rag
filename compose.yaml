@@ -1,0 +1,29 @@
+# Run the service:   docker compose up -d --build
+# Index the docs:    docker compose exec api hybrid-rag ingest
+# Ask a question:    docker compose exec api hybrid-rag ask "What does ERR-4031 mean?"
+
+services:
+  api:
+    build: .
+    image: hybrid-search-rag:latest
+    ports:
+      - "${API_PORT:-8000}:8000"
+    # API keys and settings. Optional so `docker compose config` works without it;
+    # the service reports unhealthy (503 on /health) until the keys are set.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Fixed container paths; these override any local paths set in .env.
+      DOCS_DIR: /app/data/docs
+      CHUNK_STORE_PATH: /data/chunks.jsonl
+    volumes:
+      # Your docs, read-only. Point DOCS_PATH at another folder to index it instead.
+      - ${DOCS_PATH:-./data/docs}:/app/data/docs:ro
+      # Chunk store that BM25 is built from; survives restarts and rebuilds.
+      - rag-data:/data
+    restart: unless-stopped
+    # Health check comes from the Dockerfile (GET /health).
+
+volumes:
+  rag-data:

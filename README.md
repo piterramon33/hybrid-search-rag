@@ -69,6 +69,21 @@ uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:
 
 ## Docker
 
+### Docker Compose
+
+The quickest way to run the service is with [`compose.yaml`](compose.yaml):
+
+```bash
+cp .env.example .env                 # add API keys, including ANTHROPIC_API_KEY
+docker compose up -d --build
+docker compose exec api hybrid-rag ingest
+docker compose exec api hybrid-rag ask "What does ERR-4031 mean?"
+```
+
+It mounts `./data/docs` read-only and keeps the chunk store in the `rag-data` volume. To index another folder, set `DOCS_PATH=/path/to/your/docs`; to use another port, set `API_PORT=9000`. Either can go in `.env` or the shell. `docker compose down` stops the service and keeps the volume; `docker compose down -v` also deletes the chunk store.
+
+### Plain Docker
+
 The image is a two-stage build: uv installs the locked dependencies, and the runtime stage is `python:3.12-slim`, running as a non-root user with no build tools.
 
 ```bash
