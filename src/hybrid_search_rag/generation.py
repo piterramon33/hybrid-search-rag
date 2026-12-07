@@ -69,7 +69,10 @@ class GenerationRefused(RuntimeError):
 class ClaudeGenerator:
     def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None):
         self.settings = settings
-        self.client = client or anthropic.Anthropic()
+        if client is None:
+            key = settings.anthropic_api_key
+            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+        self.client = client
 
     def generate(self, question: str, chunks: list[ScoredChunk]) -> RawAnswer:
         if not chunks:
