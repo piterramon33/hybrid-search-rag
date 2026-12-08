@@ -1,8 +1,9 @@
-"""Command line: `hybrid-rag ingest`, `hybrid-rag ask "question"`, `hybrid-rag serve`."""
+"""Command line: `hybrid-rag ingest`, `ask "question"`, `serve`, `eval`."""
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -21,6 +22,15 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
 
+    p_eval = sub.add_parser("eval", help="score retrieval and answers on a labelled question set")
+    p_eval.add_argument("--cases", type=Path, default=None, help="JSONL question set")
+    p_eval.add_argument("--k", default="1,3,5", help="cutoffs for hit@k and recall@k (default 1,3,5)")
+    p_eval.add_argument(
+        "--retrieval-only", action="store_true", help="skip Claude: only Cohere and Pinecone calls"
+    )
+    p_eval.add_argument("--repeats", type=int, default=1, help="answers per question, to see variance")
+    p_eval.add_argument("--out", type=Path, help="write the full report with per-question rankings as JSON")
+
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -31,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
 
     from .config import get_settings
     from .pipeline import build_pipeline
+
+    if args.command == "eval":
+        return _run_eval(args, get_settings, build_pipeline)
 
     pipeline = build_pipeline(get_settings())
 
@@ -60,6 +73,39 @@ def main(argv: list[str] | None = None) -> int:
     for c in bad:
         print(f"  unsupported: {c.claim[:120]}")
     return 0 if r.verified else 2
+
+
+def _run_eval(args, get_settings, build_pipeline) -> int:
+    from .evaluation import DEFAULT_CASES, EvalSetError, format_report, load_cases, run_eval
+
+    try:
+        ks = [int(k) for k in args.k.split(",") if k.strip()]
+        cases = load_cases(args.cases or DEFAULT_CASES)
+        pipeline = build_pipeline(get_settings())
+
+        def progress(n, result):
+            status = "error" if result.error else "ok"
+            print(f"[{n}/{len(cases)}] {result.id}: {status}", file=sys.stderr, flush=True)
+
+        report = run_eval(
+            pipeline,
+            cases,
+            ks=ks,
+            generate=not args.retrieval_only,
+            repeats=args.repeats,
+            progress=progress,
+        )
+    except (EvalSetError, ValueError, OSError) as e:
+        print(f"eval: {e}", file=sys.stderr)
+        return 1
+
+    summary = report.to_dict()
+    print(format_report(report, summary["summary"]))
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"\nFull report: {args.out}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -132,17 +132,23 @@ class HybridRAG:
 
     # ---- Step 05 -------------------------------------------------------
     def answer(self, question: str, top_k: int | None = None) -> QueryResult:
-        trace = self.retrieve(question, top_k)
+        return self.answer_from_trace(question, self.retrieve(question, top_k))
+
+    def answer_from_trace(
+        self, question: str, trace: RetrievalTrace, top_k: int | None = None
+    ) -> QueryResult:
+        """Generate and verify from an existing retrieval. `top_k` trims a deeper rerank (used by eval)."""
+        sources = trace.reranked if top_k is None else trace.reranked[:top_k]
         t = time.perf_counter()
-        raw = self.generator.generate(question, trace.reranked)
+        raw = self.generator.generate(question, sources)
         trace.timings_ms["generate"] = _ms(t)
         verified = verify_answer(
             raw,
-            trace.reranked,
+            sources,
             min_overlap=self.settings.min_support_overlap,
             drop_unsupported=self.settings.drop_unsupported_claims,
         )
-        return QueryResult(result=verified, sources=trace.reranked, trace=trace)
+        return QueryResult(result=verified, sources=sources, trace=trace)
 
 
 def _ms(start: float) -> float:
