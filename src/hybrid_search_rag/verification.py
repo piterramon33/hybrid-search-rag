@@ -3,7 +3,10 @@
 Claude's citations API splits the answer into text blocks at citation boundaries. A cited
 block is one claim. An uncited block can hold framing text ("Here is what I found:"),
 list markers and real statements all at once, so it is split into lines and sentences and
-each substantive piece becomes its own claim. For each claim:
+each substantive piece becomes its own claim. Markdown headings are not claims. An uncited
+sentence opening that runs straight into a cited block ("When you type `/incident declare`,"
+followed by the cited "the bot creates a channel ...") is joined to that block and checked as
+one claim, so its words still count in the overlap score. For each claim:
   1. Each citation must point at a document that was sent (the reranked top k).
   2. Its `cited_text` must appear in that chunk's text (whitespace-normalized).
   3. The claim's content words must overlap the cited text (lexical support score).
@@ -43,10 +46,57 @@ _MARKUP = re.compile(r"^(?:[-*•>]+|\d+[.)]|#+)\s*|[*_`]+")
 # Keep the separators so the pieces join back into the exact original text.
 _LINE_SPLIT = re.compile(r"(\n+)")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])(\s+)")
+# Sentence-ending punctuation, allowing closing quotes, brackets and markdown after it.
+_SENTENCE_END = re.compile(r"[.!?][\"')\]*_`]*$")
+# "# Title" or a line wrapped whole in bold: "**Title**" / "__Title__".
+_HEADING = re.compile(r"^(?:#{1,6}\s+\S.*|(\*\*|__)(?:(?!\1).)+\1)$")
 
 
 def _strip_markup(text: str) -> str:
     return _MARKUP.sub("", text.strip()).strip()
+
+
+def ends_sentence(text: str) -> bool:
+    return bool(_SENTENCE_END.search(text.strip()))
+
+
+def is_heading(line: str) -> bool:
+    """A markdown heading: `# Title` or a wholly bold line, without sentence-ending punctuation.
+
+    "**Saturday deploys are fine.**" is a bold sentence, not a heading, so it stays a claim.
+    """
+    text = line.strip()
+    return bool(_HEADING.match(text)) and not ends_sentence(text)
+
+
+def _is_whole_line(full: str, start: int, segment: str) -> bool:
+    """True when `segment`, found at `full[start:]`, is a line of its own in the answer."""
+    rest = full[start + len(segment) :].lstrip(" \t")
+    return (start == 0 or full[start - 1] == "\n") and (not rest or rest.startswith("\n"))
+
+
+def lead_in_index(segments: list[str], next_block: AnswerBlock | None) -> int | None:
+    """Index of a sentence opening that the next, cited block completes, if there is one.
+
+    The citations API splits at citation boundaries, so "When you type `/incident declare`,"
+    can arrive uncited with the cited "the bot creates a channel ..." as the next block. Such
+    an opening is the last piece of the uncited block, does not end a sentence, and continues
+    on the same line straight into a cited block.
+    """
+    if next_block is None or not next_block.citations:
+        return None
+    if next_block.text.lstrip(" \t").startswith("\n"):
+        return None
+    for i in range(len(segments) - 1, -1, -1):
+        piece = segments[i]
+        if not piece.strip():
+            if "\n" in piece:
+                return None
+            continue
+        if is_substantive(piece) and not ends_sentence(piece) and not is_heading(piece):
+            return i
+        return None
+    return None
 
 
 def is_substantive(text: str) -> bool:
@@ -117,14 +167,26 @@ def verify_answer(
     full_text = "".join(b.text for b in raw.blocks).strip()
     answerable = bool(full_text) and not full_text.startswith(NOT_FOUND)
 
+    full = "".join(b.text for b in raw.blocks)
     claims: list[ClaimCheck] = []
     parts: list[str] = []
-    for block in raw.blocks:
+    lead = ""  # an uncited sentence opening, checked together with the cited block it leads into
+    offset = 0
+    for i, block in enumerate(raw.blocks):
+        start, offset = offset, offset + len(block.text)
         if not block.citations:
-            # Uncited text: framing and gap notes are kept as is; each substantive
+            # Uncited text: framing, headings and gap notes are kept as is; each substantive
             # sentence is an unsupported claim (and is removed when drop_unsupported).
-            for segment in split_segments(block.text):
-                if is_substantive(segment):
+            segments = split_segments(block.text)
+            lead_at = lead_in_index(segments, raw.blocks[i + 1] if i + 1 < len(raw.blocks) else None)
+            pos = start
+            for j, segment in enumerate(segments):
+                seg_start, pos = pos, pos + len(segment)
+                if j == lead_at:
+                    lead = segment
+                    continue
+                heading = is_heading(segment) and _is_whole_line(full, seg_start, segment)
+                if is_substantive(segment) and not heading:
                     claims.append(
                         ClaimCheck(claim=segment.strip(), status="unsupported", overlap=0.0, citations=[])
                     )
@@ -133,13 +195,17 @@ def verify_answer(
                 parts.append(segment)
             continue
 
-        check = check_block(block, chunks, min_overlap)
+        # A lead-in becomes part of this claim, so the word-overlap check covers it too: an
+        # opening that says more than the source lowers the overlap and shows up as "weak".
+        check = check_block(AnswerBlock(lead + block.text, block.citations), chunks, min_overlap)
         claims.append(check)
         if check.status == "unsupported" and drop_unsupported:
+            lead = ""
             continue
         markers = "".join(f"[{n}]" for n in sorted({c.source_number for c in check.citations if c.valid}))
         body = block.text.rstrip()
-        parts.append(body + markers + block.text[len(body) :])
+        parts.append(lead + body + markers + block.text[len(body) :])
+        lead = ""
 
     if not answerable:
         claims = []
