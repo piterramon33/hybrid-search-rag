@@ -5,6 +5,7 @@ from hybrid_search_rag.generation import (
     FALLBACK_BETA,
     GAP_PREFIX,
     NOT_FOUND,
+    SYSTEM_PROMPT,
     ClaudeGenerator,
     to_raw_answer,
 )
@@ -343,6 +344,9 @@ def test_claude_generator_sends_cited_documents():
     assert doc["source"]["data"] == SOURCE
     assert kwargs["messages"][0]["content"][-1] == {"type": "text", "text": "When can I deploy?"}
     assert verify_answer(answer, CHUNKS).verified
+    # The verifier recognises these exact strings, so the prompt must ask for them verbatim.
+    assert kwargs["system"] == SYSTEM_PROMPT
+    assert NOT_FOUND in SYSTEM_PROMPT and f'"{GAP_PREFIX}"' in SYSTEM_PROMPT
 
 
 def test_api_key_from_settings_reaches_the_client(tmp_path):
