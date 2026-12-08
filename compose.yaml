@@ -8,8 +8,10 @@ services:
     image: hybrid-search-rag:latest
     ports:
       - "${API_PORT:-8000}:8000"
-    # API keys and settings. Optional so `docker compose config` works without it;
-    # the service reports unhealthy (503 on /health) until the keys are set.
+    # API keys and settings. Optional so `docker compose config` works without it.
+    # RAG_API_KEY is required: without it the service refuses to start. With it, the
+    # service reports unhealthy (503 on /health) until the Cohere, Pinecone and Anthropic
+    # keys are set too.
     env_file:
       - path: .env
         required: false

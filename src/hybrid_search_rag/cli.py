@@ -1,7 +1,9 @@
 """Command line: `hybrid-rag ingest`, `ask "question"`, `serve`, `eval`, `fusion-sweep`."""
 
 import argparse
+import ipaddress
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -44,10 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "serve":
-        import uvicorn
-
-        uvicorn.run("hybrid_search_rag.api:app", host=args.host, port=args.port)
-        return 0
+        return _serve(args)
 
     from .config import get_settings
     from .pipeline import build_pipeline
@@ -85,6 +84,32 @@ def main(argv: list[str] | None = None) -> int:
     for c in bad:
         print(f"  unsupported: {c.claim[:120]}")
     return 0 if r.verified else 2
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _serve(args) -> int:
+    import uvicorn
+
+    from .config import NO_API_KEY, Settings, auth_unconfigured
+
+    # A fresh Settings: nothing may have cached the settings before the app reads them.
+    if auth_unconfigured(Settings()):
+        if not _is_loopback(args.host):
+            print(f"serve: refusing to listen on {args.host}. {NO_API_KEY}", file=sys.stderr)
+            return 1
+        # Only this machine can connect, so serving without a key is the local-dev default.
+        os.environ["ALLOW_UNAUTHENTICATED"] = "true"
+        print(f"serve: no RAG_API_KEY set; serving without a key on {args.host} only.", file=sys.stderr)
+    uvicorn.run("hybrid_search_rag.api:app", host=args.host, port=args.port)
+    return 0
 
 
 def _run_eval(args, get_settings, build_pipeline) -> int:
