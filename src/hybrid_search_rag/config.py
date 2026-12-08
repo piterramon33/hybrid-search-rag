@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # --- API keys (Anthropic also resolves `ant auth login` profiles on its own) ---
+    # Read from .env too. The Anthropic SDK only sees real environment variables, so this
+    # is passed to the client explicitly; when unset the SDK resolves its own credentials.
+    anthropic_api_key: str | None = None
     cohere_api_key: str | None = None
     pinecone_api_key: str | None = None
 
