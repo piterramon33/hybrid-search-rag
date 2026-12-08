@@ -21,6 +21,8 @@ SYSTEM_PROMPT = f"""You answer questions for employees using only the internal d
 - If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
 - If the documents only partly answer the question, answer that part, then end with one
   line that starts with "{GAP_PREFIX}" and names what is missing. Put no facts on that line.
+- Remarks about what the documents do not say (for example "no extra approval is
+  mentioned") go only on that final line, never in the body of the answer.
 - Be concise and direct. Use short paragraphs or bullet lists."""
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
