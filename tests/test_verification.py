@@ -218,3 +218,10 @@ def test_claude_generator_sends_cited_documents():
     assert doc["source"]["data"] == SOURCE
     assert kwargs["messages"][0]["content"][-1] == {"type": "text", "text": "When can I deploy?"}
     assert verify_answer(answer, CHUNKS).verified
+
+
+def test_api_key_from_settings_reaches_the_client(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ANTHROPIC_API_KEY=test-key-from-dotenv\n", encoding="utf-8")
+    gen = ClaudeGenerator(Settings(_env_file=env))
+    assert gen.client.api_key == "test-key-from-dotenv"

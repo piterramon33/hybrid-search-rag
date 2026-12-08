@@ -21,6 +21,8 @@ SYSTEM_PROMPT = f"""You answer questions for employees using only the internal d
 - If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
 - If the documents only partly answer the question, answer that part, then end with one
   line that starts with "{GAP_PREFIX}" and names what is missing. Put no facts on that line.
+- Remarks about what the documents do not say (for example "no extra approval is
+  mentioned") go only on that final line, never in the body of the answer.
 - Be concise and direct. Use short paragraphs or bullet lists."""
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -69,7 +71,10 @@ class GenerationRefused(RuntimeError):
 class ClaudeGenerator:
     def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None):
         self.settings = settings
-        self.client = client or anthropic.Anthropic()
+        if client is None:
+            key = settings.anthropic_api_key
+            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+        self.client = client
 
     def generate(self, question: str, chunks: list[ScoredChunk]) -> RawAnswer:
         if not chunks:
