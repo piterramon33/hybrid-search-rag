@@ -1,0 +1,28 @@
+# Labelled questions for `hybrid-rag eval`. One JSON object per line; lines starting with # are skipped.
+# evidence: short phrases copied from data/docs. A chunk is relevant when it contains one of them.
+# expect:   strings the answer should contain (case-insensitive). Unanswerable cases have neither.
+# type:     keyword (exact tokens) | paraphrase (little word overlap) | multi_doc | unanswerable
+{"id": "k-err5002", "type": "keyword", "question": "What should a caller do when the ledger returns ERR-5002?", "evidence": ["ledger database is in read-only failover mode"], "expect": ["backoff"]}
+{"id": "k-err4090", "type": "keyword", "question": "How should I handle ERR-4090 from svc-billing-ledger?", "evidence": ["duplicate idempotency key"], "expect": ["success"]}
+{"id": "k-flagd", "type": "keyword", "question": "What happens to flagd flags that are older than 90 days?", "evidence": ["Flags older than 90 days are reported weekly"], "expect": ["flag-cleanup"]}
+{"id": "k-devbox", "type": "keyword", "question": "When does a devbox shut down?", "evidence": ["Devboxes shut down after 2 hours of inactivity"], "expect": ["2 hours"]}
+{"id": "k-batch", "type": "keyword", "question": "How many entries can I send per call to /v2/entries:batch?", "evidence": ["accepts up to 500 entries per call"], "expect": ["500"]}
+{"id": "k-incident-cmd", "type": "keyword", "question": "What happens when I type /incident declare in Slack?", "evidence": ["The bot creates a channel named"], "expect": ["channel"]}
+{"id": "p-currency", "type": "paraphrase", "question": "A charge was rejected because it is in euros but the customer pays in dollars. What should I do?", "evidence": ["the ledger entry's currency does not match the account's billing currency"], "expect": ["convert"]}
+{"id": "p-laptop", "type": "paraphrase", "question": "Can I push a release to customers straight from my own computer?", "evidence": ["Engineers never deploy from a laptop"], "expect": ["shipit"]}
+{"id": "p-rollout", "type": "paraphrase", "question": "Once new code reaches production, how is it gradually exposed to users?", "evidence": ["5% of traffic, then 25%, then 100%"], "expect": ["5%", "25%"]}
+{"id": "p-hotel", "type": "paraphrase", "question": "How much can I spend on a place to sleep on a work trip?", "evidence": ["up to 220 USD per night"], "expect": ["220"]}
+{"id": "p-chair", "type": "paraphrase", "question": "Will the company pay for a new chair for my home workspace?", "evidence": ["up to 600 USD every two years for home office equipment"], "expect": ["600"]}
+{"id": "p-oncall-pay", "type": "paraphrase", "question": "Do people who carry the pager get anything extra for it?", "evidence": ["On-call engineers receive a stipend"], "expect": ["stipend"]}
+{"id": "p-retention", "type": "paraphrase", "question": "How long are records of customer charges kept, and can they ever be erased?", "evidence": ["Ledger entries are kept for 10 years"], "expect": ["10 years"]}
+{"id": "p-no-ack", "type": "paraphrase", "question": "What happens if nobody responds to the alert for a full outage?", "evidence": ["escalates to the secondary on-call"], "expect": ["secondary"]}
+{"id": "p-db-write", "type": "paraphrase", "question": "I need to modify rows in a live customer database. Who has to sign off, and how long do I keep that permission?", "evidence": ["second approval from the data platform team"], "expect": ["8 hours"]}
+{"id": "p-conference", "type": "paraphrase", "question": "I want to go to a 900 USD conference. Who has to approve the ticket, and when?", "evidence": ["Conference tickets need approval before purchase", "also needs approval from the department head"], "expect": ["department head"]}
+{"id": "m-rollback-pm", "type": "multi_doc", "question": "After I roll back a release, what do I have to file, and when is a postmortem required?", "evidence": ["After a rollback, open an incident ticket", "A blameless postmortem is required for every P1 and P2"], "expect": ["incident ticket", "P1"]}
+{"id": "m-oncall-page", "type": "multi_doc", "question": "How long is an on-call shift, and how quickly must I acknowledge a P1 page before it escalates?", "evidence": ["Shifts last one week", "does not acknowledge a P1 page within 5 minutes"], "expect": ["one week", "5 minutes"]}
+{"id": "m-who-can", "type": "multi_doc", "question": "Who is allowed to declare an incident, and who is allowed to roll back a deploy?", "evidence": ["Anyone can declare an incident", "Any engineer can roll back"], "expect": ["anyone", "any engineer"]}
+{"id": "u-parental", "type": "unanswerable", "question": "What is the parental leave policy?"}
+{"id": "u-weekend", "type": "unanswerable", "question": "Who approves a production deploy on a Saturday?"}
+{"id": "u-freeze-approver", "type": "unanswerable", "question": "Who has to approve a P1 hotfix during a change freeze?"}
+{"id": "u-ledger-region", "type": "unanswerable", "question": "Which cloud region does svc-billing-ledger run in?"}
+{"id": "u-fx-rate", "type": "unanswerable", "question": "Which exchange rate is used to reimburse expenses paid in a foreign currency?"}
