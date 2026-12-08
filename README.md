@@ -150,6 +150,43 @@ All settings come from environment variables or `.env`. See [`.env.example`](.en
 | `CLAUDE_FALLBACKS` | `default` | Server-side fallback if the model declines a request; empty disables it. |
 | `MIN_SUPPORT_OVERLAP`, `DROP_UNSUPPORTED_CLAIMS` | `0.3`, `false` | Verifier settings. |
 
+## Evaluation
+
+```bash
+uv run hybrid-rag eval --retrieval-only          # Cohere + Pinecone calls only, no Claude cost
+uv run hybrid-rag eval --out eval-report.json     # also answers every question with Claude
+uv run hybrid-rag eval --repeats 3                # answer each question 3 times to see variance
+```
+
+`data/eval/questions.jsonl` holds labelled questions of four types: exact-token lookups (`ERR-5002`, `flagd`), paraphrases with little word overlap, multi-doc questions, and unanswerable ones, including near misses where the topic is in the docs but the fact is not. Each answerable question lists short **evidence phrases** copied from the docs; a chunk is relevant when it contains one, so labels survive a change of chunk size. Eval stops if a phrase is in no indexed chunk, and a test checks the set against `data/docs` on every CI run.
+
+What it reports:
+
+- **Retrieval**, for each stage (dense, sparse, fused, reranked): hit@k, recall@k (share of a question's evidence found, which matters for multi-doc questions) and MRR, plus a breakdown by question type. One `retrieve()` call per question feeds all four stages.
+- **Rerank score separation**: the top rerank score of answerable versus unanswerable questions, and whether a `MIN_RERANK_SCORE` would separate them.
+- **Answers**: whether Claude answered answerable questions and abstained (or flagged the gap) on unanswerable ones, the verified rate over answered questions, whether the expected facts appear, and claim counts. A "not found" answer has no claims and so is trivially verified, which is why abstention is scored separately.
+- **Needs a look**: each question with a misranked chunk, a wrong abstention, or an unsupported claim.
+
+`--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists.
+
+Baseline on the sample docs (24 questions, 2026-12-08, one run):
+
+| | hit@1 | hit@3 | MRR |
+|---|---|---|---|
+| dense | 17/19 | 19/19 | 0.95 |
+| sparse (BM25) | 12/19 | 14/19 | 0.68 |
+| fused (RRF) | 14/19 | 15/19 | 0.80 |
+| reranked | 19/19 | 19/19 | 1.00 |
+
+Answers: 19/19 answerable questions answered, all with the expected facts, and 14/19 fully verified. Unanswerable questions: 3/5 abstained and 2/5 answered related facts with a "Not covered in the docs" line. 71 claims were supported and 6 unsupported; of the 5 unverified answers, 2 contain real uncited inferences and 3 are framing text the verifier counts as claims (a bold heading, lead-in phrases that the cited text completes).
+
+How to read this:
+
+- The sample corpus is 11 chunks, smaller than `DENSE_K` and the rerank candidates, so every stage sees every chunk. Only hit@1, hit@3 and MRR say anything; run the eval on your own docs before tuning.
+- Equal-weight RRF ranks below dense alone here. On paraphrase questions BM25 matches stray words, and a chunk in both lists outscores the right chunk found only by dense search. The reranker recovers because it sees every candidate. On a large corpus only the top `RERANK_CANDIDATES` fused chunks reach it, so watch fused recall there.
+- Near-miss unanswerable questions get rerank scores as high as answerable ones (up to 0.94 against a minimum of 0.72), so `MIN_RERANK_SCORE` cannot filter them; abstaining is left to Claude.
+- With about 20 questions, one changed answer moves a rate by about 5 points. Generation varies between runs; use `--repeats` before reading much into a small difference.
+
 ## Tests
 
 ```bash
@@ -172,9 +209,11 @@ src/hybrid_search_rag/
   generation.py    05 Claude with the citations API
   verification.py  05 claim-to-source verification
   pipeline.py      orchestration
+  evaluation.py    retrieval and answer-quality eval
   api.py           FastAPI service
-  cli.py           ingest / ask / serve
+  cli.py           ingest / ask / serve / eval
 data/docs/         sample corpus (fictional company)
+data/eval/         labelled eval questions
 tests/             offline test suite
 ```
 
