@@ -169,7 +169,7 @@ What it reports:
 
 `--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists.
 
-Baseline on the sample docs (24 questions, 2026-12-08, one run):
+Baseline on the sample docs (24 questions, 2026-12-08; answers from `--repeats 3`):
 
 | | hit@1 | hit@3 | MRR |
 |---|---|---|---|
@@ -178,7 +178,9 @@ Baseline on the sample docs (24 questions, 2026-12-08, one run):
 | fused (RRF) | 14/19 | 15/19 | 0.80 |
 | reranked | 19/19 | 19/19 | 1.00 |
 
-Answers: 19/19 answerable questions answered, all with the expected facts, and 16/19 fully verified. Unanswerable questions: 3/5 abstained and 2/5 answered related facts with a "Not covered in the docs" line. 72 claims were supported and 3 unsupported, and each of the 3 is a real uncited statement: a restated conclusion ("That means you need approval from both ...") or a one-line direct answer placed before the cited facts. An earlier run, before the verifier ignored headings and joined sentence openings to their cited text, scored 14/19, with 3 of its 5 failures caused by that formatting.
+Answers (57 per metric: 19 answerable questions × 3 runs): 57/57 answered, all with the expected facts, and 55/57 fully verified. Unanswerable questions (15 runs): 9 abstained and 6 answered related facts with a "Not covered in the docs" line; none answered without one. 217 claims were supported, 0 weak and 2 unsupported; both unsupported claims are an uncited one-sentence summary of facts cited elsewhere in the answer ("So at 900 USD, your ticket needs approval from both ...").
+
+How this got here, one run each unless noted: the first prompt scored 14/19 verified, and 3 of its 5 failures were headings and sentence openings the verifier wrongly counted as claims. After the verifier fix it scored 16/19, and every failure was a real uncited sentence: a restated conclusion or a bare "No, ..." direct answer. The prompt now names those cases and asks for a citation on every sentence, which gives 55/57 over 3 runs. The single-run and 3-run numbers are not a like-for-like comparison.
 
 How to read this:
 
