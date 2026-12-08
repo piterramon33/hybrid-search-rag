@@ -30,7 +30,7 @@ Dense vectors (Pinecone) find answers phrased differently from the question. BM2
 
 ### How claims are verified
 
-The citations API splits Claude's answer into text blocks at citation boundaries. Each cited block is one claim. Uncited blocks are split into lines and sentences, because framing text, list markers and stray statements can arrive together in one block. Every uncited sentence that makes a statement (five or more words, not a heading or a lead-in ending in ":") becomes an `unsupported` claim.
+The citations API splits Claude's answer into text blocks at citation boundaries. Each cited block is one claim. Uncited blocks are split into lines and sentences, because framing text, list markers and stray statements can arrive together in one block. Every uncited sentence that makes a statement (five or more words, not a markdown heading and not a lead-in ending in ":") becomes an `unsupported` claim. A heading is a `#` line or a line wholly in bold, without sentence-ending punctuation; a bold sentence such as "**Saturday deploys are fine.**" is still a claim. When an uncited sentence opening runs straight into a cited block on the same line ("When you type `/incident declare`," followed by the cited "the bot creates a channel ..."), the two are checked as one claim, so the opening's words still count in the overlap check below.
 
 For each cited claim the verifier checks that:
 
@@ -178,7 +178,7 @@ Baseline on the sample docs (24 questions, 2026-12-08, one run):
 | fused (RRF) | 14/19 | 15/19 | 0.80 |
 | reranked | 19/19 | 19/19 | 1.00 |
 
-Answers: 19/19 answerable questions answered, all with the expected facts, and 14/19 fully verified. Unanswerable questions: 3/5 abstained and 2/5 answered related facts with a "Not covered in the docs" line. 71 claims were supported and 6 unsupported; of the 5 unverified answers, 2 contain real uncited inferences and 3 are framing text the verifier counts as claims (a bold heading, lead-in phrases that the cited text completes).
+Answers: 19/19 answerable questions answered, all with the expected facts, and 16/19 fully verified. Unanswerable questions: 3/5 abstained and 2/5 answered related facts with a "Not covered in the docs" line. 72 claims were supported and 3 unsupported, and each of the 3 is a real uncited statement: a restated conclusion ("That means you need approval from both ...") or a one-line direct answer placed before the cited facts. An earlier run, before the verifier ignored headings and joined sentence openings to their cited text, scored 14/19, with 3 of its 5 failures caused by that formatting.
 
 How to read this:
 

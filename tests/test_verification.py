@@ -100,6 +100,131 @@ def test_gap_note_is_not_a_claim():
     assert result.answer.endswith("public holidays.")
 
 
+# ---- Shapes seen in the live eval (k-incident-cmd, p-db-write, m-rollback-pm, ...) ----
+FRIDAY = "Friday deploys need written approval from the on-call engineering manager."
+FRIDAY_AT = SOURCE.index(FRIDAY)
+
+
+def cite_friday():
+    return cite(text=FRIDAY, start=FRIDAY_AT, end=FRIDAY_AT + len(FRIDAY))
+
+
+def test_lead_in_completed_by_cited_text_is_part_of_the_claim():
+    # k-incident-cmd: "When you type `/incident declare`," + cited "the bot creates ..."
+    lead = "When you want to ship to `production`, "
+    result = verify_answer(
+        raw(
+            AnswerBlock(lead),
+            AnswerBlock("deploys are allowed Monday to Thursday between 09:00 and 16:00 UTC.", [cite()]),
+        ),
+        CHUNKS,
+    )
+    assert result.verified and len(result.claims) == 1
+    assert result.claims[0].claim.startswith("When you want to ship")
+    assert result.answer == lead + "deploys are allowed Monday to Thursday between 09:00 and 16:00 UTC.[1]"
+
+
+def test_lead_in_after_bold_label_in_a_list():
+    # p-db-write: "- **How long it lasts:** the access" + cited "expires after 8 hours."
+    result = verify_answer(
+        raw(
+            AnswerBlock("Here is how it works:\n\n- **When you can ship:** the production deploys are "),
+            AnswerBlock("allowed Monday to Thursday between 09:00 and 16:00 UTC.", [cite()]),
+            AnswerBlock("\n"),
+        ),
+        CHUNKS,
+    )
+    assert result.verified and [c.status for c in result.claims] == ["supported"]
+    assert "- **When you can ship:** the production deploys are allowed" in result.answer
+
+
+def test_markdown_headings_are_not_claims():
+    # m-rollback-pm: "**What to file after a rollback**" on a line of its own
+    result = verify_answer(
+        raw(
+            AnswerBlock("**What you need to know about deploy windows**\n\n- "),
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock("\n\n### When Friday deploys need extra approval\n\n- "),
+            AnswerBlock("Friday deploys need written approval from the on-call manager.", [cite_friday()]),
+        ),
+        CHUNKS,
+    )
+    assert result.verified and len(result.claims) == 2
+
+
+def test_bold_sentence_is_still_a_claim():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock("\n\n**Saturday deploys are always fine for everyone.**\n"),
+        ),
+        CHUNKS,
+    )
+    assert not result.verified
+    assert result.claims[1].claim == "**Saturday deploys are always fine for everyone.**"
+
+
+def test_uncited_full_sentence_before_cited_text_stays_unsupported():
+    # p-conference: an uncited summary sentence, then cited bullets
+    result = verify_answer(
+        raw(
+            AnswerBlock("For a Friday deploy you need sign-off from your manager and the CTO.\n\n- "),
+            AnswerBlock("Friday deploys need written approval from the on-call manager.", [cite_friday()]),
+        ),
+        CHUNKS,
+    )
+    assert not result.verified
+    assert result.claims[0].status == "unsupported" and "CTO" in result.claims[0].claim
+
+
+def test_uncited_text_on_its_own_line_is_not_a_lead_in():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Saturday deploys need no approval at all\n"),
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+        ),
+        CHUNKS,
+    )
+    assert not result.verified and result.claims[0].status == "unsupported"
+
+
+def test_off_topic_lead_in_lowers_the_overlap():
+    # A lead-in is not waved through: its words count against the cited text. Overlap is a
+    # lexical signal, so a short lead-in lowers the score without always crossing the
+    # threshold; a longer off-topic one is flagged "weak".
+    cited = AnswerBlock("deploys are allowed Monday to Thursday.", [cite()])
+    alone = verify_answer(raw(cited), CHUNKS).claims[0]
+    short = verify_answer(
+        raw(AnswerBlock("Saturday and Sunday releases need no sign-off from anyone, while "), cited), CHUNKS
+    ).claims[0]
+    long = verify_answer(
+        raw(
+            AnswerBlock(
+                "Saturday and Sunday releases need no sign-off from anyone on the team, "
+                "and neither do hotfixes or config changes, while "
+            ),
+            cited,
+        ),
+        CHUNKS,
+    ).claims[0]
+    assert alone.overlap > short.overlap > long.overlap
+    assert long.status == "weak"
+
+
+def test_dropped_claim_takes_its_lead_in_with_it():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock(" When you want to ship on a weekend, "),
+            AnswerBlock("deploys run on Saturdays as well.", [cite(doc=5)]),
+        ),
+        CHUNKS,
+        drop_unsupported=True,
+    )
+    assert [c.status for c in result.claims] == ["supported", "unsupported"]
+    assert result.answer == "Deploys run Monday to Thursday.[1]"
+
+
 def test_split_segments_roundtrip():
     text = "Intro line:\n\n- First fact here. Second fact here!\n- Third"
     assert "".join(split_segments(text)) == text
