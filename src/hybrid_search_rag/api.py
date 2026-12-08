@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated
 
@@ -10,7 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .config import ConfigError, Settings, get_settings
+from .config import NO_API_KEY, ConfigError, Settings, auth_unconfigured, get_settings
 from .generation import GenerationRefused
 from .models import ScoredChunk
 from .pipeline import HybridRAG, build_pipeline
@@ -18,11 +19,24 @@ from .pipeline import HybridRAG, build_pipeline
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("hybrid_search_rag.api")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Fail at startup, loudly, rather than serve /ingest, /search and /query to anyone.
+    # require_api_key enforces the same rule per request, in case lifespan events are off.
+    settings = app.dependency_overrides.get(get_settings, get_settings)()
+    if auth_unconfigured(settings):
+        log.error(NO_API_KEY)
+        raise RuntimeError(NO_API_KEY)
+    yield
+
+
 app = FastAPI(
     title="Hybrid Search RAG",
     version="0.1.0",
     description="Pinecone + BM25 retrieval, reciprocal rank fusion, Cohere rerank, "
     "and Claude answers whose citations are verified against the sources.",
+    lifespan=lifespan,
 )
 
 
@@ -41,8 +55,11 @@ def require_api_key(
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> None:
     expected = settings.rag_api_key
-    if expected and not (x_api_key and hmac.compare_digest(x_api_key, expected)):
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    if expected:
+        if not (x_api_key and hmac.compare_digest(x_api_key, expected)):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    elif not settings.allow_unauthenticated:
+        raise HTTPException(status_code=503, detail=NO_API_KEY)
 
 
 Pipeline = Annotated[HybridRAG, Depends(get_pipeline)]

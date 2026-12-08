@@ -45,7 +45,9 @@ VOLUME ["/data"]
 USER app
 EXPOSE 8000
 
-# /health returns 503 until the API keys are set, so the container reports unhealthy without them.
+# The app refuses to start without RAG_API_KEY (clients send it as X-API-Key), because this
+# image listens on every interface. With it set, /health returns 503 until the Cohere,
+# Pinecone and Anthropic keys are set, so the container reports unhealthy without them.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
 

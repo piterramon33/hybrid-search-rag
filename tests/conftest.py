@@ -92,6 +92,7 @@ def settings(tmp_path: Path) -> Settings:
         chunk_store_path=tmp_path / "chunks.jsonl",
         top_k=4,
         rag_api_key=None,
+        allow_unauthenticated=True,  # tests exercise the routes without a key unless they set one
     )
 
 
