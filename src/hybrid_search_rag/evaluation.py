@@ -240,6 +240,8 @@ def run_eval(
                 "dense_k",
                 "sparse_k",
                 "rrf_k",
+                "rrf_dense_weight",
+                "rrf_sparse_weight",
                 "rerank_candidates",
                 "min_rerank_score",
                 "chunk_size",
@@ -429,6 +431,8 @@ def format_report(report: EvalReport, summary: dict | None = None) -> str:
         f"Eval: {len(report.cases)} questions ({n_ans} answerable, {len(report.cases) - n_ans} unanswerable)"
         f" over {cfg['corpus_chunks']} chunks",
         f"top_k={cfg['top_k']}  rerank depth={cfg['rerank_depth']}  rrf_k={cfg['rrf_k']}"
+        f"  rrf weights dense={cfg.get('rrf_dense_weight', 1.0):g}"
+        f" sparse={cfg.get('rrf_sparse_weight', 1.0):g}"
         f"  dense_k={cfg['dense_k']}  sparse_k={cfg['sparse_k']}  candidates={cfg['rerank_candidates']}",
     ]
     if cfg["corpus_chunks"] <= max(cfg["dense_k"], cfg["rerank_candidates"]):

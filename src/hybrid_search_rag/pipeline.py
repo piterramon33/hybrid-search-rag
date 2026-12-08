@@ -120,7 +120,10 @@ class HybridRAG:
         trace.timings_ms["sparse"] = _ms(t)
 
         trace.fused = reciprocal_rank_fusion(
-            [trace.dense, trace.sparse], k=s.rrf_k, limit=s.rerank_candidates
+            [trace.dense, trace.sparse],
+            k=s.rrf_k,
+            weights=[s.rrf_dense_weight, s.rrf_sparse_weight],
+            limit=s.rerank_candidates,
         )
 
         t = time.perf_counter()

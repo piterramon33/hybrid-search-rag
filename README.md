@@ -24,7 +24,7 @@ Dense vectors (Pinecone) find answers phrased differently from the question. BM2
 |---|---|---|
 | 01 | Markdown and text files are split with LangChain's `RecursiveCharacterTextSplitter`. Each chunk keeps its title and section heading and gets a deterministic ID (a hash of source, offset and text). Chunks are embedded with Cohere `embed-v4.0` and upserted to a Pinecone serverless index through `langchain-pinecone`. Re-ingesting embeds only new or changed chunks and deletes stale vectors. | `chunking.py`, `dense.py`, `pipeline.py` |
 | 02 | The same chunk set is written to `data/chunks.jsonl`, and a `BM25Okapi` index is built from it at startup and after every ingest. Titles and headings are indexed too. | `store.py`, `sparse.py` |
-| 03 | Both retrievers run, and the lists are merged with reciprocal rank fusion: `score = Σ 1 / (k + rank)`. Only ranks are used, so cosine and BM25 scores never need to be normalized. A chunk found by both retrievers rises to the top. | `fusion.py` |
+| 03 | Both retrievers run, and the lists are merged with reciprocal rank fusion: `score = Σ weight / (k + rank)`, with equal weights by default. Only ranks are used, so cosine and BM25 scores never need to be normalized. A chunk found by both retrievers rises to the top. | `fusion.py` |
 | 04 | The fused candidates are reranked with Cohere `rerank-v4.0-pro` and the top k are kept. An optional minimum relevance score drops weak matches. | `rerank.py` |
 | 05 | Claude (`claude-opus-5-5`) gets each chunk as a `document` block with the **citations API** enabled, so every cited span is an exact quote from a source. The verifier then checks each claim (see below). | `generation.py`, `verification.py` |
 
@@ -145,6 +145,7 @@ All settings come from environment variables or `.env`. See [`.env.example`](.en
 | `PINECONE_INDEX`, `PINECONE_NAMESPACE` | `internal-docs`, `default` | Serverless index, created on first ingest (`PINECONE_CLOUD`, `PINECONE_REGION`). |
 | `DENSE_K`, `SPARSE_K` | `25`, `25` | Results taken from each retriever. |
 | `RRF_K`, `RERANK_CANDIDATES` | `60`, `30` | RRF constant, and how many fused results go to the reranker. |
+| `RRF_DENSE_WEIGHT`, `RRF_SPARSE_WEIGHT` | `1.0`, `1.0` | Weight of each retriever's vote: `score = Σ weight / (k + rank)`. Only the ratio matters; `0` turns one retriever off (not both). Compare settings with `hybrid-rag fusion-sweep`. |
 | `RERANK_MODEL`, `TOP_K`, `MIN_RERANK_SCORE` | `rerank-v4.0-pro`, `6`, `0.0` | Chunks kept after reranking and sent to Claude. |
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | `claude-opus-5-5`, `medium` | Effort: `low` to `max`. |
 | `CLAUDE_FALLBACKS` | `default` | Server-side fallback if the model declines a request; empty disables it. |
@@ -167,7 +168,15 @@ What it reports:
 - **Answers**: whether Claude answered answerable questions and abstained (or flagged the gap) on unanswerable ones, the verified rate over answered questions, whether the expected facts appear, and claim counts. A "not found" answer has no claims and so is trivially verified, which is why abstention is scored separately.
 - **Needs a look**: each question with a misranked chunk, a wrong abstention, or an unsupported claim.
 
-`--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists.
+`--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists:
+
+```bash
+uv run hybrid-rag eval --retrieval-only --out eval-report.json
+uv run hybrid-rag fusion-sweep --report eval-report.json                 # sparse weight 0 ... 2
+uv run hybrid-rag fusion-sweep --report eval-report.json --sparse-weights 0.25,0.5,1 --rrf-k 20,60
+```
+
+The sweep makes no API calls. It holds the dense weight at 1, re-fuses each question's saved dense and sparse lists, and reports the fused stage: hit@k, MRR, recall within the rerank candidates, and MRR by question type. It does not re-run the reranker, so it shows which chunks would reach it and how high. Before printing anything, it checks that re-fusing at the report's own settings reproduces the saved fused ranking. If the index or a doc changed since the report was made, it stops and asks for a fresh report. It does not pick a "best" row: read the per-type columns, since lowering the sparse weight tends to help paraphrases and hurt exact-term lookups.
 
 Baseline on the sample docs (24 questions, 2026-12-08; answers from `--repeats 3`):
 
@@ -212,8 +221,9 @@ src/hybrid_search_rag/
   verification.py  05 claim-to-source verification
   pipeline.py      orchestration
   evaluation.py    retrieval and answer-quality eval
+  fusion_sweep.py  offline RRF weight sweep over a saved eval report
   api.py           FastAPI service
-  cli.py           ingest / ask / serve / eval
+  cli.py           ingest / ask / serve / eval / fusion-sweep
 data/docs/         sample corpus (fictional company)
 data/eval/         labelled eval questions
 tests/             offline test suite
