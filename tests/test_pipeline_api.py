@@ -2,7 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hybrid_search_rag.api import app, get_pipeline
-from hybrid_search_rag.config import get_settings
+from hybrid_search_rag.cli import _is_loopback, main
+from hybrid_search_rag.config import ConfigError, Settings, get_settings
 
 
 def test_ingest_is_incremental(pipeline, settings):
@@ -71,6 +72,87 @@ def test_api_key_required_when_configured(client, settings):
     ok = client.post("/search", json={"question": "deploy"}, headers={"X-API-Key": "test-key"})
     assert ok.status_code == 200
     assert client.get("/health").status_code == 200  # health stays open
+
+
+def test_routes_refuse_when_no_key_and_no_opt_out(client, settings):
+    settings.allow_unauthenticated = False
+    res = client.post("/search", json={"question": "deploy"})
+    assert res.status_code == 503 and "RAG_API_KEY" in res.json()["detail"]
+    assert client.get("/health").status_code == 200  # health stays open
+
+
+def test_key_is_checked_before_the_pipeline_is_built(client, settings):
+    # Without service keys the pipeline raises ConfigError (503). A caller with no X-API-Key
+    # must still get 401 first, so an unconfigured service reveals nothing to them.
+    def unconfigured():
+        raise ConfigError("COHERE_API_KEY is not set")
+
+    settings.rag_api_key = "test-key"
+    app.dependency_overrides[get_pipeline] = unconfigured
+    assert client.post("/query", json={"question": "When can I deploy?"}).status_code == 401
+    headers = {"X-API-Key": "test-key"}
+    assert client.post("/query", json={"question": "When can I deploy?"}, headers=headers).status_code == 503
+
+
+def test_blank_key_counts_as_unset():
+    assert Settings(_env_file=None, rag_api_key="  ").rag_api_key is None
+
+
+@pytest.mark.parametrize(
+    "key, allow, starts",
+    [("test-key", False, True), (None, True, True), (None, False, False)],
+)
+def test_startup_needs_a_key_or_an_explicit_opt_out(client, settings, key, allow, starts):
+    settings.rag_api_key, settings.allow_unauthenticated = key, allow
+    if starts:
+        with TestClient(app):  # runs the lifespan
+            pass
+    else:
+        with pytest.raises(RuntimeError, match="RAG_API_KEY is not set"), TestClient(app):
+            pass
+
+
+# ---- `hybrid-rag serve` --------------------------------------------------------
+@pytest.fixture
+def clean_env(tmp_path, monkeypatch):
+    """No .env, no key and no opt-out in the environment; restored afterwards."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("RAG_API_KEY", "ALLOW_UNAUTHENTICATED"):
+        # setenv first so monkeypatch records the original state and restores it, including
+        # the ALLOW_UNAUTHENTICATED that `serve` itself sets.
+        monkeypatch.setenv(name, "placeholder")
+        monkeypatch.delenv(name)
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: started.append(kw["host"]))
+    get_settings.cache_clear()
+    yield started
+    get_settings.cache_clear()
+
+
+def test_serve_refuses_a_public_address_without_a_key(clean_env, capsys):
+    assert main(["serve", "--host", "0.0.0.0"]) == 1
+    assert clean_env == [] and "RAG_API_KEY is not set" in capsys.readouterr().err
+
+
+def test_serve_on_loopback_without_a_key_starts_the_app(clean_env):
+    assert main(["serve"]) == 0 and clean_env == ["127.0.0.1"]
+    with TestClient(app):  # the real app picks up the opt-out that serve set
+        pass
+
+
+def test_serve_on_a_public_address_with_a_key(clean_env, monkeypatch):
+    monkeypatch.setenv("RAG_API_KEY", "test-key")
+    assert main(["serve", "--host", "0.0.0.0"]) == 0 and clean_env == ["0.0.0.0"]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2"])
+def test_loopback_hosts(host):
+    assert _is_loopback(host)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.10", "example.com"])
+def test_non_loopback_hosts(host):
+    assert not _is_loopback(host)
 
 
 def test_validation_errors(client):

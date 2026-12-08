@@ -67,6 +67,8 @@ uv run hybrid-rag ask "What does ERR-4031 mean?"  # answer, sources and verifica
 uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:8000/docs
 ```
 
+On `127.0.0.1` the service runs without an API key, since only this machine can reach it. To listen on another address (`--host 0.0.0.0`), set `RAG_API_KEY` first; without it, `serve` refuses to start.
+
 ## Docker
 
 ### Docker Compose
@@ -74,7 +76,7 @@ uv run hybrid-rag serve                           # FastAPI on http://127.0.0.1:
 The quickest way to run the service is with [`compose.yaml`](compose.yaml):
 
 ```bash
-cp .env.example .env                 # add API keys, including ANTHROPIC_API_KEY
+cp .env.example .env                 # add API keys, including ANTHROPIC_API_KEY and RAG_API_KEY
 docker compose up -d --build
 docker compose exec api hybrid-rag ingest
 docker compose exec api hybrid-rag ask "What does ERR-4031 mean?"
@@ -93,8 +95,10 @@ docker run -d --name hybrid-rag -p 8000:8000 \
   -v "$(pwd)/data/docs:/app/data/docs:ro" \
   -v hybrid-rag-data:/data \
   hybrid-search-rag
-curl -X POST localhost:8000/ingest
+curl -X POST localhost:8000/ingest -H "X-API-Key: $RAG_API_KEY"
 ```
+
+The container listens on every interface, so it **refuses to start without `RAG_API_KEY`** and logs why. Every client then sends that value in the `X-API-Key` header.
 
 - **API keys** come from `--env-file .env`. Nothing secret is baked into the image, and `.env` is excluded from the build context. `ant auth login` profiles don't exist inside the container, so set `ANTHROPIC_API_KEY` in `.env`.
 - **Your docs:** mount them read-only over `/app/data/docs`. Without the mount the container uses the sample docs.
@@ -133,7 +137,7 @@ Illustrative response (shortened; IDs and scores are made up):
 }
 ```
 
-`/ingest` reads only the configured `DOCS_DIR`; the API never accepts a filesystem path. When `RAG_API_KEY` is set, `/ingest`, `/search` and `/query` require an `X-API-Key` header.
+`/ingest` reads only the configured `DOCS_DIR`; the API never accepts a filesystem path. `/ingest`, `/search` and `/query` require an `X-API-Key` header that matches `RAG_API_KEY`; `/health` and `/docs` stay open. Without `RAG_API_KEY` the service refuses to start. It also refuses each protected request with 503, in case startup checks are bypassed. The exceptions are `hybrid-rag serve` on a loopback address, and `ALLOW_UNAUTHENTICATED=true`, which you should set only on a machine nobody else can reach. A blank `RAG_API_KEY=` counts as unset.
 
 ## Configuration
 

@@ -60,10 +60,11 @@ jobs:
       - name: Build image
         run: docker build -t hybrid-search-rag:ci .
 
-      # Without API keys the service is up but unconfigured: /health must answer 503.
+      # With RAG_API_KEY but no service keys the service is up but unconfigured: /health answers
+      # 503, and protected routes still answer 401 to a caller without the key.
       - name: Smoke test
         run: |
-          docker run -d --name rag -p 8000:8000 hybrid-search-rag:ci
+          docker run -d --name rag -p 8000:8000 -e RAG_API_KEY=ci-smoke-not-a-real-key hybrid-search-rag:ci
           for i in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/openapi.json || true)
             [ "$code" = "200" ] && break
@@ -71,7 +72,25 @@ jobs:
           done
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/openapi.json)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/health)" = "503"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -d '{"question":"When can I deploy?"}' localhost:8000/search)" = "401"
           test "$(docker exec rag id -un)" = "app"
+
+      # Without RAG_API_KEY the container must refuse to start, not serve the routes openly.
+      - name: Refuses to start without RAG_API_KEY
+        run: |
+          set +e
+          timeout 60 docker run --name rag-nokey hybrid-search-rag:ci > nokey.log 2>&1
+          code=$?
+          set -e
+          docker rm -f rag-nokey > /dev/null 2>&1 || true
+          cat nokey.log
+          # 0 = it ran and exited cleanly; 124 = still running after 60s. Both are failures.
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "expected the container to refuse to start, exit code was $code"
+            exit 1
+          fi
+          grep -q "RAG_API_KEY is not set" nokey.log
 
       - name: Container logs
         if: always()

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -59,12 +59,33 @@ class Settings(BaseSettings):
 
     # --- Service ---
     rag_api_key: str | None = None  # when set, /ingest, /search and /query need X-API-Key
+    # Without RAG_API_KEY the service refuses to start unless this is true. `hybrid-rag serve`
+    # sets it for you on a loopback address; never set it on a server others can reach.
+    allow_unauthenticated: bool = False
+
+    @field_validator("rag_api_key", mode="before")
+    @classmethod
+    def _blank_key_is_unset(cls, value):
+        # `RAG_API_KEY=` in .env must not count as a key, or as an empty-string password.
+        return (value.strip() or None) if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _one_retriever_counts(self) -> "Settings":
         if self.rrf_dense_weight == 0 and self.rrf_sparse_weight == 0:
             raise ValueError("RRF_DENSE_WEIGHT and RRF_SPARSE_WEIGHT cannot both be 0")
         return self
+
+
+NO_API_KEY = (
+    "RAG_API_KEY is not set, so /ingest, /search and /query would be open to anyone who can reach "
+    "the service. Set RAG_API_KEY (clients then send it as X-API-Key), or set "
+    "ALLOW_UNAUTHENTICATED=true to serve without a key on a machine only you can reach."
+)
+
+
+def auth_unconfigured(settings: Settings) -> bool:
+    """True when the service would run with no API key and no explicit opt-out."""
+    return not settings.rag_api_key and not settings.allow_unauthenticated
 
 
 @lru_cache
