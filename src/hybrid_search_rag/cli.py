@@ -1,4 +1,4 @@
-"""Command line: `hybrid-rag ingest`, `ask "question"`, `serve`, `eval`."""
+"""Command line: `hybrid-rag ingest`, `ask "question"`, `serve`, `eval`, `fusion-sweep`."""
 
 import argparse
 import json
@@ -31,6 +31,16 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--repeats", type=int, default=1, help="answers per question, to see variance")
     p_eval.add_argument("--out", type=Path, help="write the full report with per-question rankings as JSON")
 
+    p_sweep = sub.add_parser(
+        "fusion-sweep", help="re-fuse a saved eval report under other RRF weights (no API calls)"
+    )
+    p_sweep.add_argument("--report", type=Path, required=True, help="JSON from `hybrid-rag eval --out`")
+    p_sweep.add_argument(
+        "--sparse-weights", default=None, help="comma-separated sparse weights (dense is held at 1)"
+    )
+    p_sweep.add_argument("--rrf-k", default=None, help="comma-separated rrf_k values (default: the report's)")
+    p_sweep.add_argument("--k", default="1,3,5", help="cutoffs for hit@k (default 1,3,5)")
+
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -44,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval":
         return _run_eval(args, get_settings, build_pipeline)
+    if args.command == "fusion-sweep":
+        return _run_fusion_sweep(args, get_settings)
 
     pipeline = build_pipeline(get_settings())
 
@@ -105,6 +117,34 @@ def _run_eval(args, get_settings, build_pipeline) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\nFull report: {args.out}")
+    return 0
+
+
+def _numbers(text: str | None, cast):
+    return [cast(x) for x in text.split(",") if x.strip()] if text else None
+
+
+def _run_fusion_sweep(args, get_settings) -> int:
+    """Offline: reads the saved report and the local chunk store; builds no API clients."""
+    from .fusion_sweep import DEFAULT_SPARSE_WEIGHTS, SweepError, format_sweep, sweep
+    from .store import ChunkStore
+
+    try:
+        report = json.loads(args.report.read_text(encoding="utf-8"))
+        store = ChunkStore(get_settings().chunk_store_path)
+        if not len(store):
+            raise SweepError("the chunk store is empty: run `hybrid-rag ingest` first")
+        rows = sweep(
+            report,
+            {c.id: c for c in store.all()},
+            sparse_weights=_numbers(args.sparse_weights, float) or DEFAULT_SPARSE_WEIGHTS,
+            rrf_ks=_numbers(args.rrf_k, int),
+            ks=_numbers(args.k, int) or (1, 3, 5),
+        )
+    except (SweepError, ValueError, KeyError, OSError) as e:
+        print(f"fusion-sweep: {e}", file=sys.stderr)
+        return 1
+    print(format_sweep(rows, report, source=str(args.report)))
     return 0
 
 

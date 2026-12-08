@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +39,10 @@ class Settings(BaseSettings):
     dense_k: int = 25
     sparse_k: int = 25
     rrf_k: int = 60
+    # Each list's RRF vote is weight / (rrf_k + rank). Only the ratio matters; equal weights
+    # are the textbook default. Compare settings with `hybrid-rag fusion-sweep`.
+    rrf_dense_weight: float = Field(default=1.0, ge=0.0)
+    rrf_sparse_weight: float = Field(default=1.0, ge=0.0)
     rerank_candidates: int = 30
     rerank_model: str = "rerank-v4.0-pro"
     top_k: int = 6
@@ -54,6 +59,12 @@ class Settings(BaseSettings):
 
     # --- Service ---
     rag_api_key: str | None = None  # when set, /ingest, /search and /query need X-API-Key
+
+    @model_validator(mode="after")
+    def _one_retriever_counts(self) -> "Settings":
+        if self.rrf_dense_weight == 0 and self.rrf_sparse_weight == 0:
+            raise ValueError("RRF_DENSE_WEIGHT and RRF_SPARSE_WEIGHT cannot both be 0")
+        return self
 
 
 @lru_cache
