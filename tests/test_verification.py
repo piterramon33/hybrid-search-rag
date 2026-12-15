@@ -178,6 +178,23 @@ def test_uncited_full_sentence_before_cited_text_stays_unsupported():
     assert result.claims[0].status == "unsupported" and "CTO" in result.claims[0].claim
 
 
+def test_bare_yes_no_sentence_is_unsupported_but_the_joined_form_verifies():
+    # The two shapes SYSTEM_PROMPT contrasts: a standalone answer ahead of the cited fact
+    # is flagged, the same answer joined into the cited sentence is not.
+    bare = verify_answer(
+        raw(
+            AnswerBlock("No, you cannot deploy on Friday without sign-off. "),
+            AnswerBlock("Friday deploys need written approval from the on-call manager.", [cite_friday()]),
+        ),
+        CHUNKS,
+    )
+    assert [c.status for c in bare.claims] == ["unsupported", "supported"]
+    joined_text = "No: Friday deploys need written approval from the on-call manager."
+    joined = verify_answer(raw(AnswerBlock(joined_text, [cite_friday()])), CHUNKS)
+    assert joined.verified and [c.status for c in joined.claims] == ["supported"]
+    assert "Join them into one" in SYSTEM_PROMPT
+
+
 def test_uncited_text_on_its_own_line_is_not_a_lead_in():
     result = verify_answer(
         raw(
