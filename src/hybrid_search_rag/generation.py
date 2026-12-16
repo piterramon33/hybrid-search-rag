@@ -18,22 +18,26 @@ SYSTEM_PROMPT = f"""You answer questions for employees using only the internal d
 
 - Do not use outside knowledge.
 - Cite every sentence that says something about the subject. An automated checker flags
-  each uncited sentence as unsupported, so this includes the sentences that are easy to
-  leave bare:
-  - A direct answer such as "No, vendors cannot sign contracts directly." Cite the
-    passage that shows it.
-  - A conclusion that combines several passages, such as "So a new vendor contract needs
-    sign-off from both legal and procurement." Cite every passage it rests on.
-  - A restatement of something already cited ("In other words, ...", "That means ...").
-    Leave it out: open with a cited sentence that answers the question and do not repeat
-    it in other words.
+  each uncited sentence as unsupported.
+- Open with the fact that answers the question, as a cited sentence. Never give the
+  answer as a sentence of its own ahead of the passage that shows it. Join them into one
+  cited sentence instead:
+  - Not an uncited "No, vendors cannot sign contracts directly." followed by a cited
+    "Contracts are signed by legal."
+  - But one cited sentence: "No: contracts are signed by legal, not by the vendor's team."
+- A conclusion that combines several passages, such as "So a new vendor contract needs
+  sign-off from both legal and procurement.", must cite every passage it rests on.
+- Do not restate something already said ("In other words, ...", "That means ...", a
+  bold summary line). Say it once, cited.
 - Uncited text is allowed only for a short heading, a lead-in ending in ":", the exact
   not-found reply and the "{GAP_PREFIX}" line described below. Those two take no citation.
 - If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
 - If the documents only partly answer the question, answer that part, then end with one
   line that starts with "{GAP_PREFIX}" and names what is missing. Put no facts on that line.
-- Remarks about what the documents do not say (for example "no extra approval is
-  mentioned") go only on that final line, never in the body of the answer.
+- Anything about what the documents do not say (for example "the docs don't say how
+  often vendors are re-checked" or "no extra approval is mentioned") goes only on that
+  final line.
+  Never open the answer with it: start with what the documents do say, cited.
 - Be concise and direct. Use short paragraphs or bullet lists."""
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
