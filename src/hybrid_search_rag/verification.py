@@ -6,7 +6,9 @@ list markers and real statements all at once, so it is split into lines and sent
 each substantive piece becomes its own claim. Markdown headings are not claims. An uncited
 sentence opening that runs straight into a cited block ("When you type `/incident declare`,"
 followed by the cited "the bot creates a channel ...") is joined to that block and checked as
-one claim, so its words still count in the overlap score. For each claim:
+one claim, so its words still count in the overlap score. The same goes for the end of a
+sentence that a cited block leaves open: the cited "10 minutes to ack" followed by the uncited
+" before it goes further up." is one claim. For each claim:
   1. Each citation must point at a document that was sent (the reranked top k).
   2. Its `cited_text` must appear in that chunk's text (whitespace-normalized).
   3. The claim's content words must overlap the cited text (lexical support score).
@@ -99,6 +101,25 @@ def lead_in_index(segments: list[str], next_block: AnswerBlock | None) -> int | 
     return None
 
 
+def sentence_tail(block: AnswerBlock, next_block: AnswerBlock | None) -> str:
+    """The uncited end of a sentence that a cited block leaves open, or "" if there is none.
+
+    "10 minutes to ack" can arrive cited with " before it goes further up." as the next,
+    uncited block. Such an ending is the first piece of the uncited block, sits on the same
+    line, and follows a cited block that does not end a sentence. Only a substantive ending
+    is taken: a short one is not a claim of its own anyway.
+    """
+    if not block.citations or next_block is None or next_block.citations:
+        return ""
+    if ends_sentence(block.text) or block.text.rstrip(" \t").endswith("\n"):
+        return ""
+    if next_block.text.lstrip(" \t").startswith("\n"):
+        return ""
+    segments = split_segments(next_block.text)
+    first = segments[0] if segments else ""
+    return first if is_substantive(first) else ""
+
+
 def is_substantive(text: str) -> bool:
     """True for a statement that needs a source; False for framing, markers and gap notes."""
     stripped = _strip_markup(text)
@@ -171,15 +192,18 @@ def verify_answer(
     claims: list[ClaimCheck] = []
     parts: list[str] = []
     lead = ""  # an uncited sentence opening, checked together with the cited block it leads into
+    taken = ""  # the start of this uncited block, already checked as the previous claim's ending
     offset = 0
     for i, block in enumerate(raw.blocks):
         start, offset = offset, offset + len(block.text)
+        next_block = raw.blocks[i + 1] if i + 1 < len(raw.blocks) else None
         if not block.citations:
             # Uncited text: framing, headings and gap notes are kept as is; each substantive
             # sentence is an unsupported claim (and is removed when drop_unsupported).
-            segments = split_segments(block.text)
-            lead_at = lead_in_index(segments, raw.blocks[i + 1] if i + 1 < len(raw.blocks) else None)
-            pos = start
+            segments = split_segments(block.text[len(taken) :])
+            lead_at = lead_in_index(segments, next_block)
+            pos = start + len(taken)
+            taken = ""
             for j, segment in enumerate(segments):
                 seg_start, pos = pos, pos + len(segment)
                 if j == lead_at:
@@ -195,16 +219,19 @@ def verify_answer(
                 parts.append(segment)
             continue
 
-        # A lead-in becomes part of this claim, so the word-overlap check covers it too: an
-        # opening that says more than the source lowers the overlap and shows up as "weak".
-        check = check_block(AnswerBlock(lead + block.text, block.citations), chunks, min_overlap)
+        # A lead-in and a sentence ending become part of this claim, so the word-overlap check
+        # covers them too: wording that says more than the source lowers the overlap and shows
+        # up as "weak". The markers go after the whole sentence.
+        taken = sentence_tail(block, next_block)
+        text = block.text + taken
+        check = check_block(AnswerBlock(lead + text, block.citations), chunks, min_overlap)
         claims.append(check)
         if check.status == "unsupported" and drop_unsupported:
             lead = ""
             continue
         markers = "".join(f"[{n}]" for n in sorted({c.source_number for c in check.citations if c.valid}))
-        body = block.text.rstrip()
-        parts.append(lead + body + markers + block.text[len(body) :])
+        body = text.rstrip()
+        parts.append(lead + body + markers + text[len(body) :])
         lead = ""
 
     if not answerable:
