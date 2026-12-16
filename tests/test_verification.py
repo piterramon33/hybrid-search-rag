@@ -243,6 +243,101 @@ def test_dropped_claim_takes_its_lead_in_with_it():
     assert result.answer == "Deploys run Monday to Thursday.[1]"
 
 
+FRIDAY_OPEN = "Friday deploys need written approval"  # cited, but the sentence goes on
+
+
+def test_sentence_ending_after_cited_text_is_part_of_the_claim():
+    # p-ack-time: cited "10 minutes to ack" + uncited " before it goes further up."
+    tail = " from the on-call engineering manager."
+    result = verify_answer(
+        raw(AnswerBlock(FRIDAY_OPEN, [cite_friday()]), AnswerBlock(tail + "\n\nNext:\n")),
+        CHUNKS,
+    )
+    assert result.verified and len(result.claims) == 1
+    assert result.claims[0].claim == FRIDAY_OPEN + tail.rstrip()
+    assert result.answer == FRIDAY_OPEN + tail + "[1]\n\nNext:"
+
+
+def test_lead_in_and_ending_around_one_cited_block():
+    result = verify_answer(
+        raw(
+            AnswerBlock("If you want to ship at the end of the week, "),
+            AnswerBlock("Friday deploys need written approval", [cite_friday()]),
+            AnswerBlock(" from the on-call engineering manager."),
+        ),
+        CHUNKS,
+    )
+    assert result.verified and len(result.claims) == 1
+    assert result.claims[0].claim.startswith("If you want") and result.claims[0].claim.endswith("manager.")
+
+
+def test_off_topic_ending_lowers_the_overlap():
+    # An ending is not waved through either: u-password-rotation's ", and auto-install of
+    # software updates." adds words the cited text does not have. As with lead-ins, a short
+    # ending lowers the score and a longer off-topic one is flagged "weak".
+    def claims_with(ending):
+        blocks = raw(AnswerBlock(FRIDAY_OPEN, [cite_friday()]), AnswerBlock(ending))
+        return verify_answer(blocks, CHUNKS).claims
+
+    alone = claims_with(".")[0]  # "." is not substantive, so nothing is joined
+    short = claims_with(", and so do weekend hotfixes and config changes.")
+    long = claims_with(
+        ", and so do weekend hotfixes, config changes, schema migrations, feature flag rollouts "
+        "and dependency upgrades by anyone on the platform team."
+    )
+    assert len(short) == len(long) == 1
+    assert alone.overlap > short[0].overlap > long[0].overlap
+    assert long[0].status == "weak"
+
+
+def test_only_the_first_sentence_is_taken_as_an_ending():
+    result = verify_answer(
+        raw(
+            AnswerBlock(FRIDAY_OPEN, [cite_friday()]),
+            AnswerBlock(
+                " from the on-call engineering manager. Saturday deploys are always fine for everyone."
+            ),
+        ),
+        CHUNKS,
+    )
+    assert [c.status for c in result.claims] == ["supported", "unsupported"]
+    assert result.claims[1].claim == "Saturday deploys are always fine for everyone."
+
+
+def test_no_ending_after_a_finished_sentence_or_a_line_break():
+    after_period = verify_answer(
+        raw(
+            AnswerBlock(FRIDAY_OPEN + ".", [cite_friday()]),
+            AnswerBlock(" Saturday deploys are always fine for everyone."),
+        ),
+        CHUNKS,
+    )
+    next_line = verify_answer(
+        raw(
+            AnswerBlock(FRIDAY_OPEN, [cite_friday()]),
+            AnswerBlock("\nSaturday deploys are always fine for everyone."),
+        ),
+        CHUNKS,
+    )
+    for result in (after_period, next_line):
+        assert [c.status for c in result.claims] == ["supported", "unsupported"]
+
+
+def test_dropped_claim_takes_its_ending_with_it():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock(" "),
+            AnswerBlock("Deploys also run on Saturdays", [cite(doc=5)]),
+            AnswerBlock(" when the release manager is around.\n"),
+        ),
+        CHUNKS,
+        drop_unsupported=True,
+    )
+    assert [c.status for c in result.claims] == ["supported", "unsupported"]
+    assert result.answer == "Deploys run Monday to Thursday.[1]"
+
+
 def test_split_segments_roundtrip():
     text = "Intro line:\n\n- First fact here. Second fact here!\n- Third"
     assert "".join(split_segments(text)) == text
