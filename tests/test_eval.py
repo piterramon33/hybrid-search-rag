@@ -7,6 +7,7 @@ real services, so no quality thresholds are asserted here.
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from hybrid_search_rag.chunking import chunk_corpus
@@ -21,6 +22,7 @@ from hybrid_search_rag.evaluation import (
     first_rank,
     format_report,
     hit_at,
+    is_transient,
     load_cases,
     missing_evidence,
     recall_at,
@@ -59,27 +61,80 @@ def test_missing_evidence_scores_zero():
     assert ranks == [None] and not hit_at(ranks, 5) and reciprocal_rank(ranks) == 0.0
 
 
-def test_retry_only_on_rate_limit():
-    class RateLimited(Exception):
-        status_code = 429
+class HTTPStatusError(Exception):
+    def __init__(self, status_code: int):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
 
+
+def test_retry_on_rate_limit_then_succeed():
     calls, waits = [], []
 
     def flaky():
         calls.append(1)
         if len(calls) < 3:
-            raise RateLimited()
+            raise HTTPStatusError(429)
         return "ok"
 
     assert call_with_retry(flaky, waits=(1, 2), sleep=waits.append) == "ok"
     assert waits == [1, 2]
 
     def broken():
-        raise RuntimeError("not a rate limit")
+        raise RuntimeError("not transient")
 
     with pytest.raises(RuntimeError):
         call_with_retry(broken, waits=(1,), sleep=waits.append)
-    assert waits == [1, 2]  # no extra wait for a non-429 error
+    assert waits == [1, 2]  # no extra wait for a non-transient error
+
+
+def test_dropped_connection_is_retried():
+    # m-hero-sla lost a whole case to "ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING]".
+    calls, waits = [], []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred")
+        return "ok"
+
+    assert call_with_retry(flaky, waits=(1, 2), sleep=waits.append) == "ok"
+    assert waits == [1]
+
+
+def test_transient_errors():
+    class WrappedConnectionError(Exception):
+        """Like anthropic.APIConnectionError, raised from the transport error."""
+
+    try:
+        try:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        except httpx.RemoteProtocolError as inner:
+            raise WrappedConnectionError("Connection error.") from inner
+    except WrappedConnectionError as e:
+        wrapped = e
+
+    for exc in (
+        HTTPStatusError(429),
+        HTTPStatusError(503),
+        HTTPStatusError(529),
+        httpx.ReadTimeout("timed out"),
+        wrapped,
+        ConnectionResetError(),
+    ):
+        assert is_transient(exc), exc
+    for exc in (HTTPStatusError(400), HTTPStatusError(401), ValueError("bad input"), RuntimeError()):
+        assert not is_transient(exc), exc
+
+
+def test_retries_give_up_after_the_last_wait():
+    waits = []
+
+    def down():
+        raise HTTPStatusError(503)
+
+    with pytest.raises(HTTPStatusError):
+        call_with_retry(down, waits=(1, 2), sleep=waits.append)
+    assert waits == [1, 2]
 
 
 # ---- The labelled question set ---------------------------------------------------

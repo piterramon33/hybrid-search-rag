@@ -22,6 +22,9 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+import httpx
+import urllib3
+
 from .generation import GAP_PREFIX
 from .models import Chunk, ScoredChunk
 from .pipeline import HybridRAG, RetrievalTrace
@@ -30,6 +33,16 @@ STAGES = ("dense", "sparse", "fused", "reranked")
 CASE_TYPES = ("keyword", "paraphrase", "multi_doc", "unanswerable")
 DEFAULT_CASES = Path("data/eval/questions.jsonl")
 RETRY_WAITS = (10.0, 30.0)  # seconds; trial API keys hit per-minute limits on a full run
+# Retried: rate limits, server errors (529 is Anthropic's "overloaded") and dropped connections
+# (seen in practice: Cohere's TLS connection closing mid-handshake, ending a whole case).
+TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+_TRANSIENT_TYPES = (
+    httpx.TransportError,  # ConnectError, RemoteProtocolError, timeouts (Anthropic, Cohere)
+    urllib3.exceptions.ProtocolError,  # Pinecone's REST client
+    urllib3.exceptions.MaxRetryError,
+    ConnectionError,
+    TimeoutError,
+)
 
 
 class EvalSetError(ValueError):
@@ -189,13 +202,29 @@ def _status(exc: BaseException) -> int | None:
     return None
 
 
+def is_transient(exc: BaseException) -> bool:
+    """True for an error worth retrying: a rate limit, a server-side 5xx, or a dropped connection.
+
+    SDKs often wrap the transport error (anthropic.APIConnectionError around httpx.ConnectError),
+    so the cause chain is checked too. Anything else, such as a 400 or a bad API key, is not.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _status(current) in TRANSIENT_STATUS or isinstance(current, _TRANSIENT_TYPES):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def call_with_retry(fn: Callable, waits: Sequence[float] = RETRY_WAITS, sleep=time.sleep):
-    """Call fn, retrying only rate-limit errors (HTTP 429) after each wait in `waits`."""
+    """Call fn, retrying transient errors (see is_transient) after each wait in `waits`."""
     for wait in (*waits, None):
         try:
             return fn()
         except Exception as e:
-            if wait is None or _status(e) != 429:
+            if wait is None or not is_transient(e):
                 raise
             sleep(wait)
 
