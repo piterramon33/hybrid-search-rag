@@ -1,9 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from hybrid_search_rag.api import app, get_pipeline
+from hybrid_search_rag.api import app, get_pipeline, get_rate_limiter
 from hybrid_search_rag.cli import _is_loopback, main
 from hybrid_search_rag.config import ConfigError, Settings, get_settings
+from hybrid_search_rag.ratelimit import RateLimiter
 
 
 def test_ingest_is_incremental(pipeline, settings):
@@ -40,12 +41,55 @@ def test_answer_is_verified_end_to_end(pipeline):
     assert "[1]" in out.result.answer
 
 
+def use_limiter(per_minute: int, per_day: int = 0) -> None:
+    limiter = RateLimiter([(per_minute, 60.0), (per_day, 86400.0)])
+    app.dependency_overrides[get_rate_limiter] = lambda: limiter
+
+
 @pytest.fixture
 def client(pipeline, settings):
     app.dependency_overrides[get_pipeline] = lambda: pipeline
     app.dependency_overrides[get_settings] = lambda: settings
+    use_limiter(settings.rate_limit_per_minute, settings.rate_limit_per_day)  # fresh count per test
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+def test_paid_routes_are_rate_limited(client):
+    use_limiter(per_minute=2)
+    # The index is empty, so /query answers 409 without calling any API; it still counts.
+    for _ in range(2):
+        assert client.post("/query", json={"question": "When can I deploy?"}).status_code == 409
+    for route, body in (("/query", {"question": "When can I deploy?"}), ("/search", {"question": "x"})):
+        res = client.post(route, json=body)
+        assert res.status_code == 429, route
+        assert 1 <= int(res.headers["Retry-After"]) <= 60
+    assert client.get("/health").status_code == 200  # free routes are not limited
+
+
+def test_rejected_keys_do_not_use_up_the_limit(client, settings):
+    settings.rag_api_key = "right-key"
+    use_limiter(per_minute=1)
+
+    def ask(key):
+        return client.post("/query", headers={"X-API-Key": key}, json={"question": "Deploys?"}).status_code
+
+    assert [ask("wrong") for _ in range(3)] == [401, 401, 401]
+    assert ask("right-key") == 409  # got through the limit; the index is just empty
+    assert ask("right-key") == 429
+
+
+def test_rate_limit_zero_means_no_limit(client):
+    use_limiter(per_minute=0)
+    for _ in range(50):
+        assert client.post("/query", json={"question": "When can I deploy?"}).status_code == 409
+
+
+def test_rate_limit_settings_default_and_reject_negatives():
+    defaults = Settings(_env_file=None)
+    assert defaults.rate_limit_per_minute == 30 and defaults.rate_limit_per_day == 0
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, rate_limit_per_minute=-1)
 
 
 def test_api_flow(client):

@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     # Without RAG_API_KEY the service refuses to start unless this is true. `hybrid-rag serve`
     # sets it for you on a loopback address; never set it on a server others can reach.
     allow_unauthenticated: bool = False
+    # Requests to /ingest, /search and /query, shared by all callers of one process; 0 = no
+    # limit. A trial Cohere key allows about 1,000 calls a month per endpoint, so with one set
+    # RATE_LIMIT_PER_DAY to about 30.
+    rate_limit_per_minute: int = Field(default=30, ge=0)
+    rate_limit_per_day: int = Field(default=0, ge=0)
 
     @field_validator("rag_api_key", mode="before")
     @classmethod

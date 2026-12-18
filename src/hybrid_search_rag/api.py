@@ -15,6 +15,7 @@ from .config import NO_API_KEY, ConfigError, Settings, auth_unconfigured, get_se
 from .generation import GenerationRefused
 from .models import ScoredChunk
 from .pipeline import HybridRAG, build_pipeline
+from .ratelimit import RateLimiter, retry_after
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("hybrid_search_rag.api")
@@ -62,8 +63,26 @@ def require_api_key(
         raise HTTPException(status_code=503, detail=NO_API_KEY)
 
 
+@lru_cache
+def get_rate_limiter() -> RateLimiter:
+    settings = get_settings()
+    return RateLimiter([(settings.rate_limit_per_minute, 60.0), (settings.rate_limit_per_day, 86400.0)])
+
+
+def check_rate_limit(limiter: Annotated[RateLimiter, Depends(get_rate_limiter)]) -> None:
+    # Runs after require_api_key, so a request without a valid key never uses up the budget.
+    wait = limiter.acquire()
+    if wait is not None:
+        log.warning("Rate limit reached; refusing a request for %.0f s", wait)
+        raise HTTPException(
+            status_code=429,
+            detail="Request limit reached, retry later",
+            headers={"Retry-After": retry_after(wait)},
+        )
+
+
 Pipeline = Annotated[HybridRAG, Depends(get_pipeline)]
-Protected = [Depends(require_api_key)]
+Protected = [Depends(require_api_key), Depends(check_rate_limit)]
 
 
 # ---- Schemas ---------------------------------------------------------------
