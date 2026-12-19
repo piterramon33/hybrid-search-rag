@@ -139,6 +139,8 @@ Illustrative response (shortened; IDs and scores are made up):
 
 `/ingest` reads only the configured `DOCS_DIR`; the API never accepts a filesystem path. `/ingest`, `/search` and `/query` require an `X-API-Key` header that matches `RAG_API_KEY`; `/health` and `/docs` stay open. Without `RAG_API_KEY` the service refuses to start. It also refuses each protected request with 503, in case startup checks are bypassed. The exceptions are `hybrid-rag serve` on a loopback address, and `ALLOW_UNAUTHENTICATED=true`, which you should set only on a machine nobody else can reach. A blank `RAG_API_KEY=` counts as unset.
 
+The same three routes share a request limit, because each one spends paid API calls (a `/query` is a Cohere embedding, a Cohere rerank and a Claude call). Past `RATE_LIMIT_PER_MINUTE` (default 30) or `RATE_LIMIT_PER_DAY` (default 0, off) they answer `429` with a `Retry-After` header in seconds. Requests with a wrong key are refused before they count. The count is kept in memory: it is shared by every caller of one process, resets on restart, and each Uvicorn worker keeps its own.
+
 ## Configuration
 
 All settings come from environment variables or `.env`. See [`.env.example`](.env.example).
@@ -154,6 +156,7 @@ All settings come from environment variables or `.env`. See [`.env.example`](.en
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | `claude-opus-5-5`, `medium` | Effort: `low` to `max`. |
 | `CLAUDE_FALLBACKS` | `default` | Server-side fallback if the model declines a request; empty disables it. |
 | `MIN_SUPPORT_OVERLAP`, `DROP_UNSUPPORTED_CLAIMS` | `0.3`, `false` | Verifier settings. |
+| `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_DAY` | `30`, `0` | Requests to `/ingest`, `/search` and `/query` together; `0` means no limit. With a trial Cohere key (about 1,000 calls a month per endpoint), set the daily limit to about `30`. |
 
 ## Evaluation
 
