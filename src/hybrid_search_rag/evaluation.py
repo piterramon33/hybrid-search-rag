@@ -450,6 +450,30 @@ def _num(x: float | None, digits: int = 2) -> str:
     return "n/a" if x is None else f"{x:.{digits}f}"
 
 
+def check_thresholds(summary: dict, min_hit1: float | None = None, min_mrr: float | None = None) -> list[str]:
+    """Why the reranked results miss the given minimums, as messages; empty when they pass.
+
+    A question whose retrieval failed is left out of every score, so any failure also fails the
+    check: the scores would describe fewer questions than the set holds.
+    """
+    failures = []
+    if summary["retrieval_errors"]:
+        failures.append(
+            f"{summary['retrieval_errors']} question(s) failed to retrieve; scores are incomplete"
+        )
+    if not summary["answerable_scored"]:
+        failures.append("no answerable question was scored")
+        return failures
+    row = summary["retrieval"]["reranked"]
+    if min_hit1 is not None:
+        hit = row["hit@1"]
+        if hit["rate"] < min_hit1:
+            failures.append(f"reranked hit@1 is {hit['n']}/{hit['of']} ({hit['rate']}), below {min_hit1}")
+    if min_mrr is not None and row["mrr"] < min_mrr:
+        failures.append(f"reranked MRR is {row['mrr']}, below {min_mrr}")
+    return failures
+
+
 def format_report(report: EvalReport, summary: dict | None = None) -> str:
     summary = summary or summarize(report)
     cfg = report.config

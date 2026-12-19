@@ -32,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_eval.add_argument("--repeats", type=int, default=1, help="answers per question, to see variance")
     p_eval.add_argument("--out", type=Path, help="write the full report with per-question rankings as JSON")
+    p_eval.add_argument(
+        "--min-hit1", type=_share, help="fail (exit 3) if reranked hit@1 is below this share, 0-1"
+    )
+    p_eval.add_argument("--min-mrr", type=_share, help="fail (exit 3) if reranked MRR is below this, 0-1")
 
     p_sweep = sub.add_parser(
         "fusion-sweep", help="re-fuse a saved eval report under other RRF weights (no API calls)"
@@ -56,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fusion-sweep":
         return _run_fusion_sweep(args, get_settings)
 
-    pipeline = build_pipeline(get_settings())
+    pipeline = build_pipeline(get_settings(), generate=args.command != "ingest")
 
     if args.command == "ingest":
         stats = pipeline.ingest(force=args.force)
@@ -112,13 +116,30 @@ def _serve(args) -> int:
     return 0
 
 
-def _run_eval(args, get_settings, build_pipeline) -> int:
-    from .evaluation import DEFAULT_CASES, EvalSetError, format_report, load_cases, run_eval
+def _share(text: str) -> float:
+    value = float(text)
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1")
+    return value
 
+
+def _run_eval(args, get_settings, build_pipeline) -> int:
+    from .evaluation import (
+        DEFAULT_CASES,
+        EvalSetError,
+        check_thresholds,
+        format_report,
+        load_cases,
+        run_eval,
+    )
+
+    gated = args.min_hit1 is not None or args.min_mrr is not None
     try:
         ks = [int(k) for k in args.k.split(",") if k.strip()]
+        if args.min_hit1 is not None and 1 not in ks:
+            ks = [1, *ks]
         cases = load_cases(args.cases or DEFAULT_CASES)
-        pipeline = build_pipeline(get_settings())
+        pipeline = build_pipeline(get_settings(), generate=not args.retrieval_only)
 
         def progress(n, result):
             status = "error" if result.error else "ok"
@@ -142,6 +163,12 @@ def _run_eval(args, get_settings, build_pipeline) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\nFull report: {args.out}")
+    if gated:
+        failures = check_thresholds(summary["summary"], args.min_hit1, args.min_mrr)
+        if failures:
+            print("\nRetrieval check FAILED:", *failures, sep="\n  - ", file=sys.stderr)
+            return 3
+        print("\nRetrieval check passed.")
     return 0
 
 

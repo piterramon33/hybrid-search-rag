@@ -158,8 +158,18 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
-def build_pipeline(settings: Settings) -> HybridRAG:
-    """Production wiring with the real Pinecone, Cohere and Claude clients."""
+class NoGenerator:
+    """Stands in for Claude in a pipeline built only to retrieve, so no Claude client is made."""
+
+    def generate(self, question, sources):
+        raise RuntimeError("this pipeline was built without a generator (retrieval only)")
+
+
+def build_pipeline(settings: Settings, generate: bool = True) -> HybridRAG:
+    """Production wiring with the real Pinecone, Cohere and Claude clients.
+
+    generate=False leaves Claude out, for retrieval-only work that has no Anthropic credentials.
+    """
     from .dense import PineconeRetriever
     from .generation import ClaudeGenerator
     from .rerank import CohereReranker
@@ -170,5 +180,5 @@ def build_pipeline(settings: Settings) -> HybridRAG:
         store=store,
         dense=PineconeRetriever(settings, store),
         reranker=CohereReranker(settings.cohere_api_key, settings.rerank_model),
-        generator=ClaudeGenerator(settings),
+        generator=ClaudeGenerator(settings) if generate else NoGenerator(),
     )
