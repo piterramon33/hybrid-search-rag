@@ -4,20 +4,23 @@ The fakes only exercise the wiring; retrieval quality is measured by `hybrid-rag
 real services, so no quality thresholds are asserted here.
 """
 
+import argparse
 import json
+from functools import partial
 from pathlib import Path
 
 import httpx
 import pytest
 
 from hybrid_search_rag.chunking import chunk_corpus
-from hybrid_search_rag.cli import main
+from hybrid_search_rag.cli import _run_eval, main
 from hybrid_search_rag.config import Settings
 from hybrid_search_rag.evaluation import (
     DEFAULT_CASES,
     EvalCase,
     EvalSetError,
     call_with_retry,
+    check_thresholds,
     evidence_ranks,
     first_rank,
     format_report,
@@ -31,6 +34,7 @@ from hybrid_search_rag.evaluation import (
     summarize,
 )
 from hybrid_search_rag.models import Chunk, ScoredChunk
+from hybrid_search_rag.pipeline import NoGenerator, build_pipeline
 
 from .conftest import SAMPLE_DOCS
 
@@ -235,6 +239,77 @@ def test_retrieval_error_is_recorded_not_raised(pipeline):
     report = run_eval(pipeline, load_cases(CASES_FILE)[:2], generate=False)
     assert all("pinecone down" in c.error for c in report.cases)
     assert summarize(report)["retrieval_errors"] == 2
+
+
+def summary_with(hit1=(19, 19), mrr=1.0, errors=0) -> dict:
+    n, of = hit1
+    hit = {"n": n, "of": of, "rate": round(n / of, 3) if of else None}
+    reranked = {"hit@1": hit, "mrr": mrr}
+    return {"retrieval_errors": errors, "answerable_scored": of, "retrieval": {"reranked": reranked}}
+
+
+def test_thresholds_pass_and_fail():
+    assert check_thresholds(summary_with(), min_hit1=0.9, min_mrr=0.9) == []
+    assert check_thresholds(summary_with(hit1=(17, 19)), min_hit1=0.9) == [
+        "reranked hit@1 is 17/19 (0.895), below 0.9"
+    ]
+    assert check_thresholds(summary_with(mrr=0.85), min_mrr=0.9) == ["reranked MRR is 0.85, below 0.9"]
+    assert check_thresholds(summary_with(mrr=0.85), min_hit1=0.9) == []  # only the minimums given
+
+
+def test_thresholds_fail_on_retrieval_errors_and_empty_scores():
+    (msg,) = check_thresholds(summary_with(errors=2), min_hit1=0.5)
+    assert "2 question(s) failed to retrieve" in msg
+    assert check_thresholds(summary_with(hit1=(0, 0)), min_hit1=0.5) == ["no answerable question was scored"]
+
+
+def eval_args(**overrides) -> argparse.Namespace:
+    args = dict(k="3,5", cases=None, retrieval_only=True, repeats=1, out=None, min_hit1=None, min_mrr=None)
+    return argparse.Namespace(**(args | overrides))
+
+
+def test_cli_eval_exit_code_follows_the_check(pipeline, capsys):
+    pipeline.ingest()
+    built = []
+
+    def build(settings, generate=True):
+        built.append(generate)
+        return pipeline
+
+    run = partial(_run_eval, get_settings=lambda: pipeline.settings, build_pipeline=build)
+
+    assert run(eval_args()) == 0  # no minimums: the report alone, as before
+    assert run(eval_args(min_hit1=0.0, min_mrr=0.0)) == 0
+    out = capsys.readouterr().out
+    assert "Retrieval check passed." in out and "hit@1" in out  # hit@1 is added to --k 3,5
+    assert built == [False, False]  # --retrieval-only never builds the Claude client
+
+    search, calls = pipeline.dense.search, []
+
+    def down_once(question, k):  # one question fails, the rest are still scored
+        calls.append(question)
+        if len(calls) == 1:
+            raise RuntimeError("pinecone down")
+        return search(question, k)
+
+    pipeline.dense.search = down_once
+    assert run(eval_args(min_hit1=0.0)) == 3
+    assert "Retrieval check FAILED" in capsys.readouterr().err
+    calls.clear()
+    assert run(eval_args()) == 0  # without minimums, errors are reported but do not fail
+
+
+def test_retrieval_only_pipeline_has_no_claude_client(settings):
+    settings.pinecone_api_key = settings.cohere_api_key = "not-used-offline"
+    pipeline = build_pipeline(settings, generate=False)
+    assert isinstance(pipeline.generator, NoGenerator)
+    with pytest.raises(RuntimeError, match="without a generator"):
+        pipeline.generator.generate("q?", [])
+
+
+def test_cli_rejects_a_minimum_outside_0_to_1():
+    with pytest.raises(SystemExit):
+        main(["eval", "--min-hit1", "1.5"])
 
 
 def test_cli_eval_reports_a_bad_question_file(tmp_path, capsys):

@@ -1,0 +1,84 @@
+name: Retrieval check
+
+# Runs the retrieval eval against the real Cohere and Pinecone services, so a change on their side
+# (a model update, an index problem) shows up even when nobody touches the code. Claude is not
+# called. It needs the COHERE_API_KEY and PINECONE_API_KEY repository secrets; without them the
+# job says so and stops without failing.
+#
+# Cost per run: one Cohere embed call to index the sample docs (11 chunks), then one embed and one
+# rerank call per question (24 questions), about 50 calls. Weekly, that is about 110 embed and 105
+# rerank calls a month, out of the 1,000 a Cohere trial key allows.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retrieval-check
+  cancel-in-progress: false
+
+jobs:
+  retrieval:
+    name: Retrieval quality on the live index
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      # Its own namespace in the same index: the check never writes to the one the service uses.
+      PINECONE_NAMESPACE: ci-retrieval-check
+
+    steps:
+      - name: Check the secrets are set
+        id: secrets
+        run: |
+          if [ -z "$COHERE_API_KEY" ] || [ -z "$PINECONE_API_KEY" ]; then
+            echo "::warning::COHERE_API_KEY and PINECONE_API_KEY repository secrets are not set; skipping."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.secrets.outputs.ready == 'true'
+
+      - name: Set up uv and Python
+        if: steps.secrets.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies from the lockfile
+        if: steps.secrets.outputs.ready == 'true'
+        run: uv sync --locked
+
+      # The chunk store is not in git, so every run starts without one: ingest rebuilds it from
+      # data/docs and embeds every chunk again. The same chunk ids overwrite the last run's vectors.
+      # Pinecone takes a few seconds to serve new vectors, hence the wait.
+      - name: Index the sample docs
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          uv run hybrid-rag ingest
+          sleep 30
+
+      # Baseline: reranked hit@1 19/19 and MRR 1.00. The minimums allow one question to slip.
+      - name: Score retrieval
+        if: steps.secrets.outputs.ready == 'true'
+        run: >
+          uv run hybrid-rag eval --retrieval-only
+          --min-hit1 0.9 --min-mrr 0.9
+          --out "$RUNNER_TEMP/retrieval-report.json"
+
+      - name: Keep the report
+        if: always() && steps.secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: retrieval-report
+          path: ${{ runner.temp }}/retrieval-report.json
+          if-no-files-found: ignore
+          retention-days: 30

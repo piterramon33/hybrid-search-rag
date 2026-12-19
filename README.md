@@ -175,6 +175,14 @@ What it reports:
 - **Answers**: whether Claude answered answerable questions and abstained (or flagged the gap) on unanswerable ones, the verified rate over answered questions, whether the expected facts appear, and claim counts. A "not found" answer has no claims and so is trivially verified, which is why abstention is scored separately.
 - **Needs a look**: each question with a misranked chunk, a wrong abstention, or an unsupported claim.
 
+`--min-hit1` and `--min-mrr` turn the eval into a check: it exits with code 3 when the reranked hit@1 or MRR falls below the given share (0 to 1), or when any question failed to retrieve, since the scores would then cover fewer questions. `--retrieval-only` never builds the Claude client, so it needs only the Cohere and Pinecone keys.
+
+```bash
+uv run hybrid-rag eval --retrieval-only --min-hit1 0.9 --min-mrr 0.9
+```
+
+The **Retrieval check** workflow (`.github/workflows/retrieval-check.yml`) runs that command every Monday and on demand from the Actions tab, against the real Cohere and Pinecone services, so a model or index change shows up without a code change. It indexes the sample docs into its own `ci-retrieval-check` namespace, never the service's, and keeps the JSON report as a run artifact for 30 days. Each run makes about 50 Cohere calls. It needs the `COHERE_API_KEY` and `PINECONE_API_KEY` repository secrets; without them it logs a warning and stops.
+
 `--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists:
 
 ```bash
