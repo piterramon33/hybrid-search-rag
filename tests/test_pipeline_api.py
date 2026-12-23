@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from hybrid_search_rag.api import app, get_pipeline, get_rate_limiter
 from hybrid_search_rag.cli import _is_loopback, main
 from hybrid_search_rag.config import ConfigError, Settings, get_settings
+from hybrid_search_rag.pipeline import IndexOutOfDate
 from hybrid_search_rag.ratelimit import RateLimiter
 
 
@@ -22,6 +23,52 @@ def test_ingest_is_incremental(pipeline, settings):
     assert set(pipeline.dense.vectors) == pipeline.store.ids()
 
     assert pipeline.ingest(force=True).upserted == changed.chunks
+
+
+def test_load_existing_index_rebuilds_the_store_without_writing(pipeline, settings):
+    pipeline.ingest()
+    vectors = dict(pipeline.dense.vectors)
+    calls = pipeline.dense.upsert_calls
+    settings.chunk_store_path.unlink()  # a fresh machine: the index is filled, the local store is not
+    pipeline.store.reload()
+    assert len(pipeline.store) == 0
+
+    check = pipeline.load_existing_index()
+    assert check.documents == 5 and check.chunks == len(vectors) and check.not_in_docs == 0
+    assert pipeline.store.ids() == set(vectors)
+    assert pipeline.dense.vectors == vectors and pipeline.dense.upsert_calls == calls  # Pinecone untouched
+    assert pipeline.retrieve("What does ERR-4031 mean?").sparse  # BM25 rebuilt from the store
+
+
+def test_load_existing_index_refuses_docs_the_index_lacks(pipeline, settings):
+    pipeline.ingest()
+    doc = settings.docs_dir / "expense-policy.md"
+    doc.write_text(doc.read_text(encoding="utf-8").replace("75 USD", "80 USD"), encoding="utf-8")
+    before = pipeline.store.ids()
+    with pytest.raises(IndexOutOfDate, match=r"chunks are not in namespace .*expense-policy\.md"):
+        pipeline.load_existing_index()
+    assert pipeline.store.ids() == before  # the store is left as it was
+
+
+def test_load_existing_index_counts_vectors_of_no_current_chunk(pipeline):
+    pipeline.ingest()
+    pipeline.dense.vectors["stale-id"] = next(iter(pipeline.dense.vectors.values()))
+    assert pipeline.load_existing_index().not_in_docs == 1
+
+
+def test_cli_ingest_no_embed(pipeline, settings, monkeypatch, capsys):
+    import hybrid_search_rag.config as config
+    import hybrid_search_rag.pipeline as pipeline_module
+
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    monkeypatch.setattr(pipeline_module, "build_pipeline", lambda s, generate=True: pipeline)
+    assert main(["ingest", "--no-embed"]) == 1  # empty namespace: every chunk is missing
+    assert "chunks are not in namespace" in capsys.readouterr().err
+    pipeline.ingest()
+    assert main(["ingest", "--no-embed"]) == 0
+    assert '"not_in_docs": 0' in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["ingest", "--no-embed", "--force"])
 
 
 def test_hybrid_retrieval_fuses_both_retrievers(pipeline):

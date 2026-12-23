@@ -19,6 +19,7 @@ from hybrid_search_rag.evaluation import (
     DEFAULT_CASES,
     EvalCase,
     EvalSetError,
+    Minimum,
     call_with_retry,
     check_thresholds,
     evidence_ranks,
@@ -241,30 +242,77 @@ def test_retrieval_error_is_recorded_not_raised(pipeline):
     assert summarize(report)["retrieval_errors"] == 2
 
 
-def summary_with(hit1=(19, 19), mrr=1.0, errors=0) -> dict:
+def summary_with(hit1=(19, 19), mrr=1.0, errors=0, fused_recall30=0.95) -> dict:
     n, of = hit1
     hit = {"n": n, "of": of, "rate": round(n / of, 3) if of else None}
-    reranked = {"hit@1": hit, "mrr": mrr}
-    return {"retrieval_errors": errors, "answerable_scored": of, "retrieval": {"reranked": reranked}}
+    retrieval = {"reranked": {"hit@1": hit, "mrr": mrr}, "fused": {"recall@30": fused_recall30, "mrr": 0.6}}
+    return {"retrieval_errors": errors, "answerable_scored": of, "retrieval": retrieval}
+
+
+HIT1 = Minimum("reranked", "hit@1", 0.9)
+MRR = Minimum("reranked", "mrr", 0.9)
 
 
 def test_thresholds_pass_and_fail():
-    assert check_thresholds(summary_with(), min_hit1=0.9, min_mrr=0.9) == []
-    assert check_thresholds(summary_with(hit1=(17, 19)), min_hit1=0.9) == [
+    assert check_thresholds(summary_with(), [HIT1, MRR]) == []
+    assert check_thresholds(summary_with(hit1=(17, 19)), [HIT1]) == [
         "reranked hit@1 is 17/19 (0.895), below 0.9"
     ]
-    assert check_thresholds(summary_with(mrr=0.85), min_mrr=0.9) == ["reranked MRR is 0.85, below 0.9"]
-    assert check_thresholds(summary_with(mrr=0.85), min_hit1=0.9) == []  # only the minimums given
+    assert check_thresholds(summary_with(mrr=0.85), [MRR]) == ["reranked mrr is 0.85, below 0.9"]
+    assert check_thresholds(summary_with(mrr=0.85), [HIT1]) == []  # only the minimums given
+
+
+def test_thresholds_check_any_stage_and_report_scores_not_computed():
+    recall = Minimum.parse("fused:recall@30=0.9")
+    assert check_thresholds(summary_with(fused_recall30=0.95), [recall]) == []
+    assert check_thresholds(summary_with(fused_recall30=0.8), [recall]) == [
+        "fused recall@30 is 0.8, below 0.9"
+    ]
+    (msg,) = check_thresholds(summary_with(), [Minimum.parse("fused:hit@5=0.5")])
+    assert msg == "fused hit@5 was not computed: add 5 to --k"
 
 
 def test_thresholds_fail_on_retrieval_errors_and_empty_scores():
-    (msg,) = check_thresholds(summary_with(errors=2), min_hit1=0.5)
+    low = Minimum("reranked", "hit@1", 0.5)
+    (msg,) = check_thresholds(summary_with(errors=2), [low])
     assert "2 question(s) failed to retrieve" in msg
-    assert check_thresholds(summary_with(hit1=(0, 0)), min_hit1=0.5) == ["no answerable question was scored"]
+    assert check_thresholds(summary_with(hit1=(0, 0)), [low]) == ["no answerable question was scored"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("reranked:hit@1=0.9", Minimum("reranked", "hit@1", 0.9)),
+        (" fused : Recall@30 = 0.85", Minimum("fused", "recall@30", 0.85)),
+        ("dense:mrr=0", Minimum("dense", "mrr", 0.0)),
+    ],
+)
+def test_minimum_parses(text, expected):
+    m = Minimum.parse(text)
+    assert m == expected
+    assert m.k == (None if m.metric == "mrr" else int(m.metric.split("@")[1]))
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("bm25:mrr=0.5", "stage"),
+        ("fused:ndcg@5=0.5", "metric"),
+        ("fused:hit@0=0.5", "metric"),
+        ("fused:mrr=high", "expected STAGE:METRIC=VALUE"),
+        ("fused:mrr", "expected STAGE:METRIC=VALUE"),
+        ("fused:mrr=1.5", "between 0 and 1"),
+    ],
+)
+def test_minimum_rejects(text, error):
+    with pytest.raises(ValueError, match=error):
+        Minimum.parse(text)
 
 
 def eval_args(**overrides) -> argparse.Namespace:
-    args = dict(k="3,5", cases=None, retrieval_only=True, repeats=1, out=None, min_hit1=None, min_mrr=None)
+    args = dict(
+        k="3,5", cases=None, retrieval_only=True, repeats=1, out=None, min_hit1=None, min_mrr=None, min=[]
+    )
     return argparse.Namespace(**(args | overrides))
 
 
@@ -297,6 +345,13 @@ def test_cli_eval_exit_code_follows_the_check(pipeline, capsys):
     assert "Retrieval check FAILED" in capsys.readouterr().err
     calls.clear()
     assert run(eval_args()) == 0  # without minimums, errors are reported but do not fail
+    pipeline.dense.search = search
+
+    # --min on another stage: its k is scored even though --k leaves it out
+    assert run(eval_args(min=[Minimum.parse("fused:recall@7=0")])) == 0
+    assert "Retrieval check passed." in capsys.readouterr().out
+    assert run(eval_args(min=[Minimum.parse("sparse:mrr=1")])) == 3
+    assert "sparse mrr is" in capsys.readouterr().err
 
 
 def test_retrieval_only_pipeline_has_no_claude_client(settings):
@@ -307,9 +362,12 @@ def test_retrieval_only_pipeline_has_no_claude_client(settings):
         pipeline.generator.generate("q?", [])
 
 
-def test_cli_rejects_a_minimum_outside_0_to_1():
+@pytest.mark.parametrize(
+    "argv", [["--min-hit1", "1.5"], ["--min", "fused:recall@30=2"], ["--min", "x:mrr=0.5"]]
+)
+def test_cli_rejects_a_bad_minimum(argv):
     with pytest.raises(SystemExit):
-        main(["eval", "--min-hit1", "1.5"])
+        main(["eval", *argv])
 
 
 def test_cli_eval_reports_a_bad_question_file(tmp_path, capsys):

@@ -34,6 +34,9 @@ class FakeDense:
         for i in ids:
             self.vectors.pop(i, None)
 
+    def list_ids(self) -> set[str]:
+        return set(self.vectors)
+
     def search(self, query: str, k: int) -> list[ScoredChunk]:
         q = set(tokenize(query))
         scored = []

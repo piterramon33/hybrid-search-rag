@@ -61,6 +61,14 @@ class PineconeRetriever:
             ids=[c.id for c in chunks],
         )
 
+    def list_ids(self) -> set[str]:
+        """Every vector id in the namespace (Pinecone lists them 100 at a time); embeds nothing."""
+        index = self.pc.Index(self.settings.pinecone_index)
+        ids: set[str] = set()
+        for page in index.list(namespace=self.settings.pinecone_namespace):
+            ids.update(page)
+        return ids
+
     def delete(self, ids: list[str]) -> None:
         for i in range(0, len(ids), 1000):
             self.vectorstore.delete(ids=ids[i : i + 1000])

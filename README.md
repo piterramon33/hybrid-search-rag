@@ -175,13 +175,26 @@ What it reports:
 - **Answers**: whether Claude answered answerable questions and abstained (or flagged the gap) on unanswerable ones, the verified rate over answered questions, whether the expected facts appear, and claim counts. A "not found" answer has no claims and so is trivially verified, which is why abstention is scored separately.
 - **Needs a look**: each question with a misranked chunk, a wrong abstention, or an unsupported claim.
 
-`--min-hit1` and `--min-mrr` turn the eval into a check: it exits with code 3 when the reranked hit@1 or MRR falls below the given share (0 to 1), or when any question failed to retrieve, since the scores would then cover fewer questions. `--retrieval-only` never builds the Claude client, so it needs only the Cohere and Pinecone keys.
+`--min-hit1` and `--min-mrr` turn the eval into a check: it exits with code 3 when the reranked hit@1 or MRR falls below the given share (0 to 1), or when any question failed to retrieve, since the scores would then cover fewer questions. `--min STAGE:METRIC=VALUE` does the same for any stage and metric, and can be repeated. `--retrieval-only` never builds the Claude client, so it needs only the Cohere and Pinecone keys.
 
 ```bash
-uv run hybrid-rag eval --retrieval-only --min-hit1 0.9 --min-mrr 0.9
+uv run hybrid-rag eval --retrieval-only --min-hit1 0.9 --min-mrr 0.9 --min fused:recall@30=0.9
 ```
 
-The **Retrieval check** workflow (`.github/workflows/retrieval-check.yml`) runs that command every Monday and on demand from the Actions tab, against the real Cohere and Pinecone services, so a model or index change shows up without a code change. It indexes the sample docs into its own `ci-retrieval-check` namespace, never the service's, and keeps the JSON report as a run artifact for 30 days. Each run makes about 50 Cohere calls. It needs the `COHERE_API_KEY` and `PINECONE_API_KEY` repository secrets; without them it logs a warning and stops.
+The sample docs make only 11 chunks, which is too easy a test. `data/eval/posthog/questions.jsonl` has 24 questions on a real corpus, the [PostHog company handbook](https://github.com/PostHog/posthog.com/tree/786854773bd88019b6afeb19c881075ec708d7a1/contents/handbook) (about 1,850 chunks, MIT license). The handbook is not in this repo; a script downloads it at a fixed commit. To use it, give it its own namespace and chunk store:
+
+```bash
+scripts/fetch-posthog-handbook.sh                 # into .cache/posthog.com
+export DOCS_DIR=.cache/posthog.com/contents/handbook
+export PINECONE_NAMESPACE=posthog-handbook CHUNK_STORE_PATH=.cache/posthog-chunks.jsonl
+uv run hybrid-rag ingest                          # first time: embeds every chunk
+uv run hybrid-rag ingest --no-embed               # later, or on another machine: see below
+uv run hybrid-rag eval --retrieval-only --cases data/eval/posthog/questions.jsonl --k 1,3,5,30
+```
+
+`ingest --no-embed` rebuilds only the local chunk store and BM25, and checks that the namespace already holds every chunk. It writes nothing to Pinecone and exits with code 1 if a chunk is missing.
+
+The **Retrieval check** workflow (`.github/workflows/retrieval-check.yml`) runs this eval every Monday and on demand from the Actions tab, against the real Cohere and Pinecone services, so a model or index change shows up without a code change. The minimum for each stage is in the workflow file. It only reads the `posthog-handbook` namespace, which must already be filled, and keeps the JSON report as a run artifact for 30 days. Each run makes 48 Cohere calls. It needs the `COHERE_API_KEY` and `PINECONE_API_KEY` repository secrets; without them it logs a warning and stops.
 
 `--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists:
 

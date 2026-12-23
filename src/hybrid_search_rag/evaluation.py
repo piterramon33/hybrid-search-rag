@@ -450,8 +450,46 @@ def _num(x: float | None, digits: int = 2) -> str:
     return "n/a" if x is None else f"{x:.{digits}f}"
 
 
-def check_thresholds(summary: dict, min_hit1: float | None = None, min_mrr: float | None = None) -> list[str]:
-    """Why the reranked results miss the given minimums, as messages; empty when they pass.
+_METRIC = re.compile(r"(?:hit|recall)@([1-9][0-9]*)|mrr")
+
+
+@dataclass(frozen=True)
+class Minimum:
+    """A floor for one retrieval score, such as fused recall@30 >= 0.9."""
+
+    stage: str
+    metric: str  # "mrr", "hit@K" or "recall@K"
+    value: float
+
+    @classmethod
+    def parse(cls, text: str) -> "Minimum":
+        """Read STAGE:METRIC=VALUE, e.g. "reranked:hit@1=0.9" or "fused:recall@30=0.85"."""
+        target, _, value = text.partition("=")
+        stage, _, metric = target.partition(":")
+        stage, metric = stage.strip(), metric.strip().lower()
+        if stage not in STAGES:
+            raise ValueError(f"{text!r}: the stage must be one of {', '.join(STAGES)}")
+        if not _METRIC.fullmatch(metric):
+            raise ValueError(f"{text!r}: the metric must be mrr, hit@K or recall@K")
+        try:
+            number = float(value)
+        except ValueError:
+            raise ValueError(f"{text!r}: expected STAGE:METRIC=VALUE, e.g. reranked:hit@1=0.9") from None
+        if not 0.0 <= number <= 1.0:
+            raise ValueError(f"{text!r}: the value must be between 0 and 1")
+        return cls(stage, metric, number)
+
+    @property
+    def k(self) -> int | None:
+        match = _METRIC.fullmatch(self.metric)
+        return int(match.group(1)) if match and match.group(1) else None
+
+    def __str__(self) -> str:
+        return f"{self.stage}:{self.metric}={self.value}"
+
+
+def check_thresholds(summary: dict, minimums: Sequence[Minimum]) -> list[str]:
+    """Why the retrieval scores miss the given minimums, as messages; empty when they pass.
 
     A question whose retrieval failed is left out of every score, so any failure also fails the
     check: the scores would describe fewer questions than the set holds.
@@ -464,13 +502,15 @@ def check_thresholds(summary: dict, min_hit1: float | None = None, min_mrr: floa
     if not summary["answerable_scored"]:
         failures.append("no answerable question was scored")
         return failures
-    row = summary["retrieval"]["reranked"]
-    if min_hit1 is not None:
-        hit = row["hit@1"]
-        if hit["rate"] < min_hit1:
-            failures.append(f"reranked hit@1 is {hit['n']}/{hit['of']} ({hit['rate']}), below {min_hit1}")
-    if min_mrr is not None and row["mrr"] < min_mrr:
-        failures.append(f"reranked MRR is {row['mrr']}, below {min_mrr}")
+    for m in minimums:
+        cell = summary["retrieval"][m.stage].get(m.metric)
+        if cell is None:
+            failures.append(f"{m.stage} {m.metric} was not computed: add {m.k} to --k")
+            continue
+        actual = cell["rate"] if isinstance(cell, dict) else cell
+        if actual is None or actual < m.value:
+            shown = f"{cell['n']}/{cell['of']} ({cell['rate']})" if isinstance(cell, dict) else str(actual)
+            failures.append(f"{m.stage} {m.metric} is {shown}, below {m.value}")
     return failures
 
 
