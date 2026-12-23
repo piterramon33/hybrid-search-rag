@@ -1,0 +1,36 @@
+# Labelled questions on the PostHog company handbook, a real corpus of about 1,850 chunks.
+# Corpus: github.com/PostHog/posthog.com at commit 786854773bd88019b6afeb19c881075ec708d7a1,
+#   contents/handbook: its company, engineering, people and support folders plus the .md files at its top.
+#   Fetch it with scripts/fetch-posthog-handbook.sh; the corpus itself is not in this repo.
+# Evidence phrases are short quotes from it. Content of posthog.com's /contents/ folder:
+#   Copyright (c) 2020-2025 PostHog Inc., MIT license.
+# evidence: short phrases copied from the indexed chunks. expect: strings the answer should contain.
+# type: keyword (exact tokens) | paraphrase (little word overlap) | multi_doc | unanswerable
+# --- keyword: the question repeats an exact, rare token from the docs ---
+{"id": "k-gh013", "type": "keyword", "question": "My push fails with GH013: Commits must have verified signatures. What's wrong?", "evidence": ["GH013: Commits must have verified signatures"], "expect": ["signing key"]}
+{"id": "k-shai-hulud", "type": "keyword", "question": "Which posthog-js version was compromised in the Shai-Hulud attack?", "evidence": ["`posthog-js` 1.297.3"], "expect": ["1.297.3"]}
+{"id": "k-incident-cmd", "type": "keyword", "question": "What happens when I type /incident in Slack?", "evidence": ["type `/incident` anywhere in Slack"], "expect": ["channel"]}
+{"id": "k-brex-limit", "type": "keyword", "question": "What is my monthly Brex User Limit?", "evidence": ["single `User Limit` of $5,000 per month"], "expect": ["5,000"]}
+{"id": "k-stamphog", "type": "keyword", "question": "Can Stamphog approve an agent-authored PR on its own?", "evidence": ["always require a human review"], "expect": ["human"]}
+{"id": "k-hero-tags", "type": "keyword", "question": "Which tickets tagged top_20, churn_risk or plan_enterprise must a support hero deal with before the rotation ends?", "evidence": ["tagged `top_20`, `churn_risk`, or `plan_enterprise`"], "expect": ["handed over"]}
+{"id": "k-enterprise-sla", "type": "keyword", "question": "What is the support response target for the Enterprise plan?", "evidence": ["| enterprise | 8 hours |"], "expect": ["8 hours"]}
+# --- paraphrase: worded the way a person would ask, avoiding the doc's own words ---
+{"id": "p-receipts", "type": "paraphrase", "question": "I bought something for work for about a hundred dollars. How long do I have to upload proof of what I paid?", "evidence": ["All expenses over $75 or £75 must have itemized receipts"], "expect": ["14 days"]}
+{"id": "p-min-vacation", "type": "paraphrase", "question": "Is there a minimum amount of holiday I'm expected to actually use each year?", "evidence": ["at least 25 days off a year"], "expect": ["25"]}
+{"id": "p-quitting", "type": "paraphrase", "question": "If I decide to quit, how far ahead do I need to tell the company?", "evidence": ["We ask for 30 days of notice by default"], "expect": ["30 days"]}
+{"id": "p-let-go", "type": "paraphrase", "question": "What payout do I get if I'm let go because my performance wasn't good enough?", "evidence": ["they will receive 4 months of pay"], "expect": ["4 months"]}
+{"id": "p-new-dad", "type": "paraphrase", "question": "I joined two years ago and I'm about to become a dad. How much paid time can I take after the baby arrives?", "evidence": ["over 12 months | up to 24 weeks | 6 weeks"], "expect": ["6 weeks"]}
+{"id": "p-ack-time", "type": "paraphrase", "question": "When something urgent breaks and my team's phone goes off, how long does whoever is paged have to respond before it goes further up?", "evidence": ["10 minutes to ack"], "expect": ["10 minutes"]}
+{"id": "p-freelance", "type": "paraphrase", "question": "Am I allowed to do paid freelance work in the evenings?", "evidence": ["A few hours a month on a paid side gig is acceptable"], "expect": ["few hours a month"]}
+{"id": "p-key-files", "type": "paraphrase", "question": "Can I keep the credentials I use for GitHub as plain files in my home folder?", "evidence": ["We explicitly prohibit the use of SSH keys stored"], "expect": ["Secretive"]}
+# --- multi_doc: needs passages from two different pages ---
+{"id": "m-vacation-payout", "type": "multi_doc", "question": "When someone resigns, how is unused vacation paid out, and how does that relate to the yearly time off people are expected to take?", "evidence": ["assuming they would have taken 25 days", "at least 25 days off a year"], "expect": ["25 days"]}
+{"id": "m-incident-paging", "type": "multi_doc", "question": "How do I declare an incident, and how long does the on-call rotation have to acknowledge a critical page?", "evidence": ["type `/incident` anywhere in Slack", "10 minutes to ack"], "expect": ["/incident", "10 minutes"]}
+{"id": "m-hero-sla", "type": "multi_doc", "question": "As a support hero, which tickets must I clear before my rotation ends, and what is the response target for Enterprise customers?", "evidence": ["tagged `top_20`, `churn_risk`, or `plan_enterprise`", "| enterprise | 8 hours |"], "expect": ["churn_risk", "8 hours"]}
+{"id": "m-agent-pr-signing", "type": "multi_doc", "question": "Who has to review a PR written by an AI agent, and do the commits in it need to be signed?", "evidence": ["always require a human review", "Signing is required, not optional"], "expect": ["human", "sign"]}
+# --- unanswerable: checked absent from the indexed .md files ---
+{"id": "u-k8s-version", "type": "unanswerable", "question": "Which Kubernetes version do the production clusters run?"}
+{"id": "u-story-points", "type": "unanswerable", "question": "How many story points should a sprint contain?"}
+{"id": "u-password-rotation", "type": "unanswerable", "question": "How often do I have to rotate my laptop password?"}
+{"id": "u-oncall-pay", "type": "unanswerable", "question": "Do engineers get extra pay for being on call?"}
+{"id": "u-test-coverage", "type": "unanswerable", "question": "What minimum unit test coverage is required before merging a PR?"}

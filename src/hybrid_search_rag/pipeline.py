@@ -22,6 +22,11 @@ class DenseIndex(Protocol):
     def upsert(self, chunks: list[Chunk]) -> None: ...
     def delete(self, ids: list[str]) -> None: ...
     def search(self, query: str, k: int) -> list[ScoredChunk]: ...
+    def list_ids(self) -> set[str]: ...
+
+
+class IndexOutOfDate(RuntimeError):
+    """The docs have chunks that the vector index does not hold, so dense search cannot find them."""
 
 
 class Reranker(Protocol):
@@ -40,6 +45,14 @@ class IngestStats:
     chunks: int
     upserted: int
     deleted: int
+    seconds: float
+
+
+@dataclass
+class IndexCheck:
+    documents: int
+    chunks: int
+    not_in_docs: int  # vectors in the namespace that no current chunk has; search skips them
     seconds: float
 
 
@@ -105,6 +118,34 @@ class HybridRAG:
             )
             log.info("ingest done: %s", stats)
             return stats
+
+    def load_existing_index(self) -> IndexCheck:
+        """Rebuild the local chunk store from the docs, for a namespace another machine already filled.
+
+        Nothing is embedded, written or deleted in the vector index. Raises IndexOutOfDate when any
+        chunk is missing from it, since dense search could never return that chunk.
+        """
+        with self._ingest_lock:
+            started = time.perf_counter()
+            s = self.settings
+            chunks = chunk_corpus(s.docs_dir, s.chunk_size, s.chunk_overlap)
+            present = self.dense.list_ids()
+            missing = [c for c in chunks if c.id not in present]
+            if missing:
+                sources = sorted({c.source for c in missing})
+                raise IndexOutOfDate(
+                    f"{len(missing)} of {len(chunks)} chunks are not in namespace '{s.pinecone_namespace}' "
+                    f"(from {len(sources)} docs, such as {', '.join(sources[:3])}). Run `hybrid-rag ingest` "
+                    "on these docs, or check DOCS_DIR and PINECONE_NAMESPACE."
+                )
+            self.store.replace_all(chunks)
+            self.bm25.build(self.store.all())
+            return IndexCheck(
+                documents=len({c.source for c in chunks}),
+                chunks=len(chunks),
+                not_in_docs=len(present - {c.id for c in chunks}),
+                seconds=round(time.perf_counter() - started, 2),
+            )
 
     # ---- Steps 03 + 04 -------------------------------------------------
     def retrieve(self, question: str, top_k: int | None = None) -> RetrievalTrace:

@@ -13,7 +13,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ingest = sub.add_parser("ingest", help="chunk DOCS_DIR, embed into Pinecone, rebuild BM25")
-    p_ingest.add_argument("--force", action="store_true", help="re-embed every chunk")
+    embed_mode = p_ingest.add_mutually_exclusive_group()
+    embed_mode.add_argument("--force", action="store_true", help="re-embed every chunk")
+    embed_mode.add_argument(
+        "--no-embed",
+        action="store_true",
+        help="rebuild only the local chunk store and check every chunk is already in the namespace; "
+        "nothing in Pinecone is embedded, written or deleted (exit 1 if a chunk is missing)",
+    )
 
     p_ask = sub.add_parser("ask", help="answer a question with verified citations")
     p_ask.add_argument("question")
@@ -36,6 +43,15 @@ def main(argv: list[str] | None = None) -> int:
         "--min-hit1", type=_share, help="fail (exit 3) if reranked hit@1 is below this share, 0-1"
     )
     p_eval.add_argument("--min-mrr", type=_share, help="fail (exit 3) if reranked MRR is below this, 0-1")
+    p_eval.add_argument(
+        "--min",
+        action="append",
+        default=[],
+        type=_minimum,
+        metavar="STAGE:METRIC=VALUE",
+        help="fail (exit 3) if a score is below VALUE, e.g. fused:recall@30=0.9; stages: dense, sparse, "
+        "fused, reranked; metrics: mrr, hit@K, recall@K. Repeat for several",
+    )
 
     p_sweep = sub.add_parser(
         "fusion-sweep", help="re-fuse a saved eval report under other RRF weights (no API calls)"
@@ -63,6 +79,22 @@ def main(argv: list[str] | None = None) -> int:
     pipeline = build_pipeline(get_settings(), generate=args.command != "ingest")
 
     if args.command == "ingest":
+        if args.no_embed:
+            from .pipeline import IndexOutOfDate
+
+            try:
+                check = pipeline.load_existing_index()
+            except IndexOutOfDate as e:
+                print(f"ingest: {e}", file=sys.stderr)
+                return 1
+            print(json.dumps(check.__dict__, indent=2))
+            if check.not_in_docs:
+                print(
+                    f"note: {check.not_in_docs} vectors in the namespace belong to no current chunk; "
+                    "search skips them, but they take places in the dense results",
+                    file=sys.stderr,
+                )
+            return 0
         stats = pipeline.ingest(force=args.force)
         print(json.dumps(stats.__dict__, indent=2))
         return 0
@@ -123,21 +155,34 @@ def _share(text: str) -> float:
     return value
 
 
+def _minimum(text: str):
+    from .evaluation import Minimum
+
+    try:
+        return Minimum.parse(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def _run_eval(args, get_settings, build_pipeline) -> int:
     from .evaluation import (
         DEFAULT_CASES,
         EvalSetError,
+        Minimum,
         check_thresholds,
         format_report,
         load_cases,
         run_eval,
     )
 
-    gated = args.min_hit1 is not None or args.min_mrr is not None
+    minimums = list(args.min)
+    if args.min_hit1 is not None:
+        minimums.append(Minimum("reranked", "hit@1", args.min_hit1))
+    if args.min_mrr is not None:
+        minimums.append(Minimum("reranked", "mrr", args.min_mrr))
     try:
         ks = [int(k) for k in args.k.split(",") if k.strip()]
-        if args.min_hit1 is not None and 1 not in ks:
-            ks = [1, *ks]
+        ks = sorted({*ks, *(m.k for m in minimums if m.k is not None)})  # a minimum needs its k scored
         cases = load_cases(args.cases or DEFAULT_CASES)
         pipeline = build_pipeline(get_settings(), generate=not args.retrieval_only)
 
@@ -163,8 +208,8 @@ def _run_eval(args, get_settings, build_pipeline) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\nFull report: {args.out}")
-    if gated:
-        failures = check_thresholds(summary["summary"], args.min_hit1, args.min_mrr)
+    if minimums:
+        failures = check_thresholds(summary["summary"], minimums)
         if failures:
             print("\nRetrieval check FAILED:", *failures, sep="\n  - ", file=sys.stderr)
             return 3
