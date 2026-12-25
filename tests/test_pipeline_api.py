@@ -185,8 +185,20 @@ def test_key_is_checked_before_the_pipeline_is_built(client, settings):
     assert client.post("/query", json={"question": "When can I deploy?"}, headers=headers).status_code == 503
 
 
-def test_blank_key_counts_as_unset():
-    assert Settings(_env_file=None, rag_api_key="  ").rag_api_key is None
+KEY_NAMES = ["anthropic_api_key", "cohere_api_key", "pinecone_api_key", "rag_api_key"]
+
+
+@pytest.mark.parametrize("name", KEY_NAMES)
+@pytest.mark.parametrize("blank", ["", "  ", "\ufeff", "\ufeff \r\n"])
+def test_blank_key_counts_as_unset(name, blank):
+    assert getattr(Settings(_env_file=None, **{name: blank}), name) is None
+
+
+@pytest.mark.parametrize("name", KEY_NAMES)
+@pytest.mark.parametrize("saved", ["a-key", "\ufeffa-key", " a-key\r\n", "\ufeff a-key "])
+def test_keys_are_cleaned_when_read_from_the_environment(monkeypatch, name, saved):
+    monkeypatch.setenv(name.upper(), saved)
+    assert getattr(Settings(_env_file=None), name) == "a-key"
 
 
 @pytest.mark.parametrize(

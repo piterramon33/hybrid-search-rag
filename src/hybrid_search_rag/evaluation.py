@@ -32,7 +32,9 @@ from .pipeline import HybridRAG, RetrievalTrace
 STAGES = ("dense", "sparse", "fused", "reranked")
 CASE_TYPES = ("keyword", "paraphrase", "multi_doc", "unanswerable")
 DEFAULT_CASES = Path("data/eval/questions.jsonl")
-RETRY_WAITS = (10.0, 30.0)  # seconds; trial API keys hit per-minute limits on a full run
+# Seconds. Together they outlast a per-minute limit: a Cohere trial key allows 10 rerank calls a
+# minute, and on a fast connection a full run spends them in about 5 seconds.
+RETRY_WAITS = (10.0, 30.0, 30.0)
 # Retried: rate limits, server errors (529 is Anthropic's "overloaded") and dropped connections
 # (seen in practice: Cohere's TLS connection closing mid-handshake, ending a whole case).
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504, 529})

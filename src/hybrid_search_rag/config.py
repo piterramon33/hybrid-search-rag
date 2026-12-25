@@ -68,11 +68,13 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = Field(default=30, ge=0)
     rate_limit_per_day: int = Field(default=0, ge=0)
 
-    @field_validator("rag_api_key", mode="before")
+    @field_validator("anthropic_api_key", "cohere_api_key", "pinecone_api_key", "rag_api_key", mode="before")
     @classmethod
-    def _blank_key_is_unset(cls, value):
+    def _clean_key(cls, value):
+        # A key piped from Windows PowerShell can start with a byte order mark, which no HTTP
+        # header can carry, and a pasted one can have spaces around it. A blank key is unset:
         # `RAG_API_KEY=` in .env must not count as a key, or as an empty-string password.
-        return (value.strip() or None) if isinstance(value, str) else value
+        return (value.replace("\ufeff", "").strip() or None) if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _one_retriever_counts(self) -> "Settings":

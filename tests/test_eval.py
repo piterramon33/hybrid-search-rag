@@ -92,6 +92,21 @@ def test_retry_on_rate_limit_then_succeed():
     assert waits == [1, 2]  # no extra wait for a non-transient error
 
 
+def test_default_waits_outlast_a_per_minute_limit():
+    # On GitHub, 10 questions ran in 5 seconds and the 11th gave up before the minute was over.
+    clock = [0.0]
+
+    def limited():
+        if clock[0] <= 60:
+            raise HTTPStatusError(429)
+        return "ok"
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    assert call_with_retry(limited, sleep=sleep) == "ok"
+
+
 def test_dropped_connection_is_retried():
     # m-hero-sla lost a whole case to "ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING]".
     calls, waits = [], []
