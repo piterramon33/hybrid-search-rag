@@ -35,7 +35,13 @@ jobs:
     steps:
       - name: Check the secrets are set
         id: secrets
+        # The app drops a byte order mark and spaces around a key, but GitHub hides only the exact
+        # saved value in logs, so the cleaned value is registered as a secret too.
         run: |
+          for key in "$COHERE_API_KEY" "$PINECONE_API_KEY"; do
+            read -r clean <<< "${key//$'\xef\xbb\xbf'/}" || true
+            if [ -n "$clean" ]; then echo "::add-mask::$clean"; fi
+          done
           if [ -z "$COHERE_API_KEY" ] || [ -z "$PINECONE_API_KEY" ]; then
             echo "::warning::COHERE_API_KEY and PINECONE_API_KEY repository secrets are not set; skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"
