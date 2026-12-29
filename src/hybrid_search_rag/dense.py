@@ -54,7 +54,7 @@ class PineconeRetriever:
         if not chunks:
             return
         self.vectorstore.add_texts(
-            texts=[c.text for c in chunks],
+            texts=[c.embed_text for c in chunks],
             metadatas=[
                 {"chunk_id": c.id, "source": c.source, "title": c.title, "section": c.section} for c in chunks
             ],

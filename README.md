@@ -22,7 +22,7 @@ Dense vectors (Pinecone) find answers phrased differently from the question. BM2
 
 | Step | What happens | Code |
 |---|---|---|
-| 01 | Markdown and text files are split with LangChain's `RecursiveCharacterTextSplitter`. Each chunk keeps its title and section heading and gets a deterministic ID (a hash of source, offset and text). Chunks are embedded with Cohere `embed-v4.0` and upserted to a Pinecone serverless index through `langchain-pinecone`. Re-ingesting embeds only new or changed chunks and deletes stale vectors. | `chunking.py`, `dense.py`, `pipeline.py` |
+| 01 | Markdown and text files are split with LangChain's `RecursiveCharacterTextSplitter`. Each chunk keeps its title and section heading and gets a deterministic ID (a hash of source, offset, headings and text). Chunks are embedded, title and section included, with Cohere `embed-v4.0` and upserted to a Pinecone serverless index through `langchain-pinecone`. Re-ingesting embeds only new or changed chunks and deletes stale vectors. | `chunking.py`, `dense.py`, `pipeline.py` |
 | 02 | The same chunk set is written to `data/chunks.jsonl`, and a `BM25Okapi` index is built from it at startup and after every ingest. Titles and headings are indexed too. | `store.py`, `sparse.py` |
 | 03 | Both retrievers run, and the lists are merged with reciprocal rank fusion: `score = Σ weight / (k + rank)`, with equal weights by default. Only ranks are used, so cosine and BM25 scores never need to be normalized. A chunk found by both retrievers rises to the top. | `fusion.py` |
 | 04 | The fused candidates are reranked with Cohere `rerank-v4.0-pro` and the top k are kept. An optional minimum relevance score drops weak matches. | `rerank.py` |
@@ -60,6 +60,8 @@ On Windows, clone to a short path such as `C:\src\hybrid-search-rag`. Some depen
 Put your docs (`.md`, `.txt`, `.rst`) in `data/docs/`. Five fictional sample documents are included so you can try it right away.
 
 Ingest only embeds chunks that are new since the last run, so after changing `PINECONE_INDEX`, `PINECONE_NAMESPACE` or `EMBED_MODEL`, run `uv run hybrid-rag ingest --force`. Otherwise the new index stays empty and answers come from BM25 alone.
+
+Versions before 2026-12-29 embedded the chunk text without its title and section. Chunk IDs changed with that, so the next plain `uv run hybrid-rag ingest` re-embeds every chunk and deletes the old vectors (it finds them through the existing `data/chunks.jsonl`, so keep that file). Until you run it, an existing index keeps working as before.
 
 ```bash
 uv run hybrid-rag ingest                          # chunk, embed, upsert, build BM25
@@ -186,7 +188,7 @@ The sample docs make only 11 chunks, which is too easy a test. `data/eval/postho
 ```bash
 scripts/fetch-posthog-handbook.sh                 # into .cache/posthog.com
 export DOCS_DIR=.cache/posthog.com/contents/handbook
-export PINECONE_NAMESPACE=posthog-handbook CHUNK_STORE_PATH=.cache/posthog-chunks.jsonl
+export PINECONE_NAMESPACE=posthog-handbook-titles CHUNK_STORE_PATH=.cache/posthog-chunks.jsonl
 uv run hybrid-rag ingest                          # first time: embeds every chunk
 uv run hybrid-rag ingest --no-embed               # later, or on another machine: see below
 uv run hybrid-rag eval --retrieval-only --cases data/eval/posthog/questions.jsonl --k 1,3,5,30
@@ -194,7 +196,7 @@ uv run hybrid-rag eval --retrieval-only --cases data/eval/posthog/questions.json
 
 `ingest --no-embed` rebuilds only the local chunk store and BM25, and checks that the namespace already holds every chunk. It writes nothing to Pinecone and exits with code 1 if a chunk is missing.
 
-The **Retrieval check** workflow (`.github/workflows/retrieval-check.yml`) runs this eval every Monday and on demand from the Actions tab, against the real Cohere and Pinecone services, so a model or index change shows up without a code change. The minimum for each stage is in the workflow file. It only reads the `posthog-handbook` namespace, which must already be filled, and keeps the JSON report as a run artifact for 30 days. Each run makes 48 Cohere calls. It needs the `COHERE_API_KEY` and `PINECONE_API_KEY` repository secrets; without them it logs a warning and stops.
+The **Retrieval check** workflow (`.github/workflows/retrieval-check.yml`) runs this eval every Monday and on demand from the Actions tab, against the real Cohere and Pinecone services, so a model or index change shows up without a code change. The minimum for each stage is in the workflow file. It only reads the `posthog-handbook-titles` namespace, which must already be filled, and keeps the JSON report as a run artifact for 30 days. Each run makes 48 Cohere calls. It needs the `COHERE_API_KEY` and `PINECONE_API_KEY` repository secrets; without them it logs a warning and stops.
 
 `--out` saves per-question rankings for every stage, so RRF settings can be compared offline from the saved dense and sparse lists:
 
@@ -206,7 +208,7 @@ uv run hybrid-rag fusion-sweep --report eval-report.json --sparse-weights 0.25,0
 
 The sweep makes no API calls. It holds the dense weight at 1, re-fuses each question's saved dense and sparse lists, and reports the fused stage: hit@k, MRR, recall within the rerank candidates, and MRR by question type. It does not re-run the reranker, so it shows which chunks would reach it and how high. Before printing anything, it checks that re-fusing at the report's own settings reproduces the saved fused ranking. If the index or a doc changed since the report was made, it stops and asks for a fresh report. It does not pick a "best" row: read the per-type columns, since lowering the sparse weight tends to help paraphrases and hurt exact-term lookups.
 
-Baseline on the sample docs (24 questions, 2026-12-08; answers from `--repeats 3`):
+Baseline on the sample docs (24 questions, 2026-12-08; answers from `--repeats 3`). It predates embedding the title and section with each chunk, so the dense and fused rows may differ now:
 
 | | hit@1 | hit@3 | MRR |
 |---|---|---|---|

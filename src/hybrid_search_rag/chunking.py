@@ -7,7 +7,7 @@ from pathlib import Path
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from .models import Chunk
+from .models import Chunk, embed_text
 
 DOC_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$", re.MULTILINE)
@@ -20,8 +20,12 @@ def iter_documents(docs_dir: Path) -> Iterable[tuple[str, str]]:
             yield path.relative_to(docs_dir).as_posix(), path.read_text(encoding="utf-8")
 
 
-def chunk_id(source: str, start_index: int, text: str) -> str:
-    digest = hashlib.sha256(f"{source}\x00{start_index}\x00{text}".encode()).hexdigest()
+def chunk_id(source: str, start_index: int, embedded: str) -> str:
+    """Hash of the text that is embedded, so whatever changes a vector also changes its ID.
+
+    Ingest and `--no-embed` compare only IDs: this is how they notice an outdated vector.
+    """
+    digest = hashlib.sha256(f"{source}\x00{start_index}\x00{embedded}".encode()).hexdigest()
     return digest[:24]
 
 
@@ -54,12 +58,13 @@ def split_document(source: str, text: str, chunk_size: int = 900, chunk_overlap:
         if not body:
             continue
         start = int(doc.metadata.get("start_index", 0))
+        section = _section_at(headings, start)
         chunks.append(
             Chunk(
-                id=chunk_id(source, start, body),
+                id=chunk_id(source, start, embed_text(title, section, body)),
                 source=source,
                 title=title,
-                section=_section_at(headings, start),
+                section=section,
                 start_index=start,
                 text=body,
             )
