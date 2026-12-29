@@ -15,8 +15,18 @@ class Chunk:
     start_index: int
     text: str
 
+    @property
+    def embed_text(self) -> str:
+        """What the dense index embeds."""
+        return embed_text(self.title, self.section, self.text)
+
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def embed_text(title: str, section: str, text: str) -> str:
+    """The chunk under its headings: "holds 81 questions" alone does not say which document it is from."""
+    return f"{title}\n{section}\n{text}"
 
 
 @dataclass

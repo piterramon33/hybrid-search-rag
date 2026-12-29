@@ -1,7 +1,10 @@
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from hybrid_search_rag.api import app, get_pipeline, get_rate_limiter
+from hybrid_search_rag.chunking import chunk_id
 from hybrid_search_rag.cli import _is_loopback, main
 from hybrid_search_rag.config import ConfigError, Settings, get_settings
 from hybrid_search_rag.pipeline import IndexOutOfDate
@@ -48,6 +51,21 @@ def test_load_existing_index_refuses_docs_the_index_lacks(pipeline, settings):
     with pytest.raises(IndexOutOfDate, match=r"chunks are not in namespace .*expense-policy\.md"):
         pipeline.load_existing_index()
     assert pipeline.store.ids() == before  # the store is left as it was
+
+
+def test_index_embedded_without_headings_is_replaced(pipeline):
+    """Vectors made before titles were embedded: --no-embed refuses them, a plain ingest redoes them all."""
+    pipeline.ingest()
+    old = [replace(c, id=chunk_id(c.source, c.start_index, c.text)) for c in pipeline.store.all()]
+    pipeline.store.replace_all(old)
+    pipeline.dense.vectors = {c.id: c for c in old}
+
+    with pytest.raises(IndexOutOfDate):
+        pipeline.load_existing_index()
+    stats = pipeline.ingest()
+    assert stats.upserted == stats.deleted == stats.chunks == len(old)
+    assert set(pipeline.dense.vectors) == pipeline.store.ids()
+    assert not pipeline.store.ids() & {c.id for c in old}
 
 
 def test_load_existing_index_counts_vectors_of_no_current_chunk(pipeline):
