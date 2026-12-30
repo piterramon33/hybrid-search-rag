@@ -42,7 +42,9 @@ A claim with a valid citation is `supported`, or `weak` when the word overlap is
 
 In practice `verified: true` means **no statement in the answer is missing a valid citation**. Set `DROP_UNSUPPORTED_CLAIMS=true` to remove unsupported sentences from the answer instead of only flagging them.
 
-If the documents don't contain the answer, Claude replies "I couldn't find this in the internal docs." and the API returns `answerable: false`. If they cover only part of it, Claude ends with a line starting "Not covered in the docs:", which the verifier does not count as a claim.
+Claude answers in the language of the question, even when the documents are in another one. If the documents don't contain the answer, it says so ("I couldn't find this in the internal docs.") and the API returns `answerable: false`. If they cover only part of it, it ends with a line saying what is "Not covered in the docs:", which the verifier does not count as a claim. Claude marks both replies with a fixed tag, `[[NOT-FOUND]]` or `[[GAP]]`, so the verifier recognizes them in any language; the tag is removed from the answer.
+
+When the answer and its source are in different languages, few words match, so correct translations often show up as `weak`.
 
 ## Quick start
 
@@ -219,7 +221,7 @@ Baseline on the sample docs (24 questions, 2026-12-08; answers from `--repeats 3
 
 Answers (57 per metric: 19 answerable questions × 3 runs): 57/57 answered, all with the expected facts, and 55/57 fully verified. Unanswerable questions (15 runs): 9 abstained and 6 answered related facts with a "Not covered in the docs" line; none answered without one. 217 claims were supported, 0 weak and 2 unsupported; both unsupported claims are an uncited one-sentence summary of facts cited elsewhere in the answer ("So at 900 USD, your ticket needs approval from both ...").
 
-How this got here, one run each unless noted: the first prompt scored 14/19 verified, and 3 of its 5 failures were headings and sentence openings the verifier wrongly counted as claims. After the verifier fix it scored 16/19, and every failure was a real uncited sentence: a restated conclusion or a bare "No, ..." direct answer. The prompt now names those cases and asks for a citation on every sentence, which gives 55/57 over 3 runs. The single-run and 3-run numbers are not a like-for-like comparison.
+How this got here, one run each unless noted: the first prompt scored 14/19 verified, and 3 of its 5 failures were headings and sentence openings the verifier wrongly counted as claims. After the verifier fix it scored 16/19, and every failure was a real uncited sentence: a restated conclusion or a bare "No, ..." direct answer. The prompt now names those cases and asks for a citation on every sentence, which gives 55/57 over 3 runs. The single-run and 3-run numbers are not a like-for-like comparison. All of these were measured before Claude was told to answer in the language of the question; English questions have not been scored again since.
 
 How to read this:
 
