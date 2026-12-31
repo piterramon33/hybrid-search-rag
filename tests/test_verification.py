@@ -3,8 +3,9 @@ from anthropic.types.beta import BetaMessage
 from hybrid_search_rag.config import Settings
 from hybrid_search_rag.generation import (
     FALLBACK_BETA,
-    GAP_PREFIX,
+    GAP_TAG,
     NOT_FOUND,
+    NOT_FOUND_TAG,
     SYSTEM_PROMPT,
     ClaudeGenerator,
     to_raw_answer,
@@ -92,13 +93,41 @@ def test_gap_note_is_not_a_claim():
     result = verify_answer(
         raw(
             AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
-            AnswerBlock(f"\n\n{GAP_PREFIX} whether deploys are allowed on public holidays."),
+            AnswerBlock(
+                f"\n\n{GAP_TAG} Not covered in the docs: whether deploys are allowed on public holidays."
+            ),
         ),
         CHUNKS,
         drop_unsupported=True,
     )
-    assert result.verified and len(result.claims) == 1
-    assert result.answer.endswith("public holidays.")
+    assert result.verified and result.gap and len(result.claims) == 1
+    assert result.answer.endswith(
+        "\n\nNot covered in the docs: whether deploys are allowed on public holidays."
+    )
+
+
+def test_gap_note_in_another_language():
+    note = "No cubierto en los documentos: si se puede desplegar en días festivos."
+    cited = AnswerBlock("Se despliega de lunes a jueves.", [cite()])
+    result = verify_answer(raw(cited, AnswerBlock(f"\n\n{GAP_TAG} {note}")), CHUNKS)
+    assert result.verified and result.gap and result.answer.endswith(f"\n\n{note}")
+    untagged = verify_answer(raw(cited, AnswerBlock(f"\n\n{note}")), CHUNKS)
+    assert not untagged.verified and not untagged.gap  # only the tag exempts a line
+
+
+def test_facts_after_a_gap_note_are_still_checked():
+    result = verify_answer(
+        raw(
+            AnswerBlock("Deploys run Monday to Thursday.", [cite()]),
+            AnswerBlock(
+                f"\n\n{GAP_TAG} Not covered in the docs: holidays. Staging is wiped every Sunday night."
+            ),
+        ),
+        CHUNKS,
+    )
+    assert [c.claim for c in result.claims if c.status == "unsupported"] == [
+        "Staging is wiped every Sunday night."
+    ]
 
 
 # ---- Shapes seen in the live eval (k-incident-cmd, p-db-write, m-rollback-pm, ...) ----
@@ -389,6 +418,16 @@ def test_not_found_answer():
     assert not result.answerable and result.verified and result.claims == []
 
 
+def test_not_found_in_the_language_of_the_question():
+    reply = "No encontré esto en la documentación interna."
+    result = verify_answer(
+        raw(AnswerBlock(f"{NOT_FOUND_TAG} {reply} Pero seguro que cuesta 500 USD al mes.")), CHUNKS
+    )
+    assert not result.answerable and not result.gap and result.claims == []
+    assert result.answer == reply  # without the tag or the unchecked sentence after it
+    assert verify_answer(raw(AnswerBlock(NOT_FOUND_TAG)), CHUNKS).answer == NOT_FOUND
+
+
 # ---- Claude request/response shape (no network) -----------------------------
 def make_message() -> BetaMessage:
     return BetaMessage.model_validate(
@@ -456,9 +495,10 @@ def test_claude_generator_sends_cited_documents():
     assert doc["source"]["data"] == SOURCE
     assert kwargs["messages"][0]["content"][-1] == {"type": "text", "text": "When can I deploy?"}
     assert verify_answer(answer, CHUNKS).verified
-    # The verifier recognises these exact strings, so the prompt must ask for them verbatim.
+    # The verifier recognises these exact tags, so the prompt must ask for them verbatim.
     assert kwargs["system"] == SYSTEM_PROMPT
-    assert NOT_FOUND in SYSTEM_PROMPT and f'"{GAP_PREFIX}"' in SYSTEM_PROMPT
+    assert NOT_FOUND_TAG in SYSTEM_PROMPT and GAP_TAG in SYSTEM_PROMPT
+    assert "in the language of the question" in SYSTEM_PROMPT
 
 
 def test_api_key_from_settings_reaches_the_client(tmp_path):

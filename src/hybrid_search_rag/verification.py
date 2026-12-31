@@ -15,12 +15,12 @@ sentence that a cited block leaves open: the cited "10 minutes to ack" followed 
 
 Status: "supported" (valid citation, overlap >= threshold), "weak" (valid citation, low
 overlap: usually a paraphrase, worth a human look), "unsupported" (substantive text with
-no valid citation). Gap notes that start with GAP_PREFIX are not claims.
+no valid citation). Gap notes that start with GAP_TAG are not claims.
 """
 
 import re
 
-from .generation import GAP_PREFIX, NOT_FOUND
+from .generation import GAP_TAG, NOT_FOUND, NOT_FOUND_TAG
 from .models import (
     AnswerBlock,
     CitationCheck,
@@ -33,6 +33,7 @@ from .sparse import tokenize
 
 _WS = re.compile(r"\s+")
 MIN_CLAIM_WORDS = 5
+_TAGS = re.compile(rf"(?:{re.escape(GAP_TAG)}|{re.escape(NOT_FOUND_TAG)})[ \t]*")
 
 
 def _norm(text: str) -> str:
@@ -125,7 +126,7 @@ def is_substantive(text: str) -> bool:
     stripped = _strip_markup(text)
     if not stripped or stripped.endswith(":"):
         return False
-    if stripped.startswith(NOT_FOUND) or stripped.lower().startswith(GAP_PREFIX.lower()):
+    if stripped.startswith((NOT_FOUND, NOT_FOUND_TAG, GAP_TAG)):
         return False
     return len(re.findall(r"\w+", stripped)) >= MIN_CLAIM_WORDS
 
@@ -139,6 +140,20 @@ def split_segments(text: str) -> list[str]:
         else:
             pieces.extend(_SENTENCE_SPLIT.split(line))
     return [p for p in pieces if p]
+
+
+def not_found_reply(text: str) -> str | None:
+    """The not-found sentence in `text`, without its tag, or None when `text` is an answer.
+
+    Only the first sentence is kept: anything after it is unchecked, so it is not shown.
+    """
+    stripped = text.strip().lstrip("*_ ")
+    if stripped.startswith(NOT_FOUND):
+        return NOT_FOUND
+    if not stripped.startswith(NOT_FOUND_TAG):
+        return None
+    segments = split_segments(stripped.removeprefix(NOT_FOUND_TAG).strip())
+    return segments[0].strip() if segments else NOT_FOUND
 
 
 def support_overlap(claim: str, cited_texts: list[str]) -> float:
@@ -186,7 +201,8 @@ def verify_answer(
     drop_unsupported: bool = False,
 ) -> VerifiedAnswer:
     full_text = "".join(b.text for b in raw.blocks).strip()
-    answerable = bool(full_text) and not full_text.startswith(NOT_FOUND)
+    not_found = not_found_reply(full_text) if full_text else NOT_FOUND
+    answerable = not_found is None
 
     full = "".join(b.text for b in raw.blocks)
     claims: list[ClaimCheck] = []
@@ -237,11 +253,13 @@ def verify_answer(
     if not answerable:
         claims = []
     verified = all(c.status != "unsupported" for c in claims)
+    answer = "".join(parts).strip()
     return VerifiedAnswer(
-        answer="".join(parts).strip() if answerable else NOT_FOUND,
+        answer=_TAGS.sub("", answer) if not_found is None else not_found,
         claims=claims,
         verified=verified,
         answerable=answerable,
         model=raw.model,
         stop_reason=raw.stop_reason,
+        gap=answerable and bool(_TAGS.search(answer)),
     )

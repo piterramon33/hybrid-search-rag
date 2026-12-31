@@ -89,3 +89,4 @@ class VerifiedAnswer:
     answerable: bool
     model: str
     stop_reason: str | None
+    gap: bool = False  # the answer says which part of the question the docs do not cover

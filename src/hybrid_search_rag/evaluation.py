@@ -7,7 +7,7 @@ no evidence are unanswerable: the right outcome is saying the docs don't cover i
 Retrieval is scored at every stage (dense, sparse, fused, reranked) from a single retrieve() call
 that reranks at least max(k) deep. Answers are scored on three separate things: did Claude answer
 or abstain correctly, did every claim verify, and does the answer contain the expected facts.
-A NOT_FOUND answer has no claims and so counts as "verified", which is why abstention is scored
+A not-found answer has no claims and so counts as "verified", which is why abstention is scored
 on its own and verification only over questions that were actually answered.
 """
 
@@ -25,7 +25,6 @@ from pathlib import Path
 import httpx
 import urllib3
 
-from .generation import GAP_PREFIX
 from .models import Chunk, ScoredChunk
 from .pipeline import HybridRAG, RetrievalTrace
 
@@ -155,7 +154,7 @@ def reciprocal_rank(ranks: Sequence[int | None]) -> float:
 @dataclass
 class GenerationResult:
     answerable: bool | None = None  # False when Claude said the docs don't cover it
-    flagged_gap: bool = False  # the answer ends with a "Not covered in the docs:" line
+    flagged_gap: bool = False  # the answer says what the docs do not cover
     verified: bool | None = None
     expected_found: bool | None = None  # None when the case lists no expected strings
     supported: int = 0
@@ -333,7 +332,7 @@ def _generate(
         expected = all(_plain(e) in text for e in case.expect)
     return GenerationResult(
         answerable=r.answerable,
-        flagged_gap=normalize(GAP_PREFIX) in normalize(r.answer),
+        flagged_gap=r.gap,
         verified=r.verified,
         expected_found=expected,
         supported=sum(c.status == "supported" for c in r.claims),

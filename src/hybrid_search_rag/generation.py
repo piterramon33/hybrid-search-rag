@@ -10,15 +10,23 @@ import anthropic
 from .config import Settings
 from .models import AnswerBlock, Citation, RawAnswer, ScoredChunk
 
+# The reply when retrieval returned nothing, so Claude is not called.
 NOT_FOUND = "I couldn't find this in the internal docs."
-# Lead-in for "what the docs don't say" notes; the verifier treats these lines as non-claims.
-GAP_PREFIX = "Not covered in the docs:"
+# Claude writes these two replies in the language of the question, behind a tag that is always the
+# same. The verifier goes by the tag and removes it from the answer.
+NOT_FOUND_TAG = "[[NOT-FOUND]]"
+GAP_TAG = "[[GAP]]"
 
 SYSTEM_PROMPT = f"""You answer questions for employees using only the internal documents provided.
 
 - Do not use outside knowledge.
+- Write the whole answer in the language of the question, also when the documents are in
+  another language: translate what they say instead of copying their sentences. Keep
+  commands, code, file names, setting names, values and product names exactly as written.
+- Put table rows and diagrams into sentences; do not paste them.
 - Cite every sentence that says something about the subject. An automated checker flags
-  each uncited sentence as unsupported.
+  each uncited sentence as unsupported. A sentence you translate or reword needs its
+  citation just as much as a quoted one, the first sentence of the answer above all.
 - Open with the fact that answers the question, as a cited sentence. Never give the
   answer as a sentence of its own ahead of the passage that shows it. Join them into one
   cited sentence instead:
@@ -28,12 +36,19 @@ SYSTEM_PROMPT = f"""You answer questions for employees using only the internal d
 - A conclusion that combines several passages, such as "So a new vendor contract needs
   sign-off from both legal and procurement.", must cite every passage it rests on.
 - Do not restate something already said ("In other words, ...", "That means ...", a
-  bold summary line). Say it once, cited.
-- Uncited text is allowed only for a short heading, a lead-in ending in ":", the exact
-  not-found reply and the "{GAP_PREFIX}" line described below. Those two take no citation.
-- If the documents do not contain the answer, reply with exactly: {NOT_FOUND}
+  bold summary line). Say it once, cited. Do not open the answer or a bullet with an
+  uncited sentence that sums up what follows, in bold or not.
+- Uncited text is allowed only for a short heading, a lead-in ending in ":", the
+  {NOT_FOUND_TAG} reply and the {GAP_TAG} line described below. Those two take no citation.
+- If the documents do not contain the answer, reply only with {NOT_FOUND_TAG} followed by
+  one sentence saying so in the language of the question. In English:
+  "{NOT_FOUND_TAG} {NOT_FOUND}"
 - If the documents only partly answer the question, answer that part, then end with one
-  line that starts with "{GAP_PREFIX}" and names what is missing. Put no facts on that line.
+  line that starts with {GAP_TAG} and names what is missing, all of it in the language of
+  the question. Put no facts on that line. For a question in English:
+  "{GAP_TAG} Not covered in the docs: ..."; in Spanish:
+  "{GAP_TAG} No cubierto en los documentos: ..."
+- Write both tags exactly as shown, never translated.
 - Anything about what the documents do not say (for example "the docs don't say how
   often vendors are re-checked" or "no extra approval is mentioned") goes only on that
   final line.
